@@ -6722,7 +6722,7 @@ func makeWindowHarness(
     store: CodexReviewStore,
     authState: TestAuthState = .signedIn(accountID: "review@example.com"),
     contentSize: NSSize? = nil,
-    sidebarJobFilterDefaults: UserDefaults? = nil,
+    sidebarJobFilterDefaults: (any CodexReviewDefaultsStorage)? = nil,
     contentTransitionAnimator: @escaping ReviewMonitorContentTransitionAnimator = ReviewMonitorRootViewController.defaultContentTransitionAnimator,
     notificationCenter: NotificationCenter = .default
 ) -> ReviewMonitorWindowHarness {

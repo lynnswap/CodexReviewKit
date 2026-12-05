@@ -153,6 +153,24 @@ package final class ManualCodexReviewNetworkMonitor: CodexReviewNetworkMonitorin
     }
 }
 
+package final class InMemoryCodexReviewDefaultsStorage: CodexReviewDefaultsStorage {
+    private var values: [String: Any] = [:]
+
+    package init() {}
+
+    package func data(forKey defaultName: String) -> Data? {
+        values[defaultName] as? Data
+    }
+
+    package func string(forKey defaultName: String) -> String? {
+        values[defaultName] as? String
+    }
+
+    package func set(_ value: Any?, forKey defaultName: String) {
+        values[defaultName] = value
+    }
+}
+
 package struct FakeCodexReviewBackendError: LocalizedError, Sendable {
     package var message: String
 

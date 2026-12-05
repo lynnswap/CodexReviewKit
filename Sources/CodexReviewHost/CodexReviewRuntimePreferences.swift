@@ -1,3 +1,4 @@
+import CodexReview
 import Foundation
 
 public enum CodexReviewRuntime {}
@@ -198,16 +199,20 @@ public extension CodexReviewRuntime {
 
     @MainActor
     final class UserDefaultsPreferencesStore: PreferencesStore {
-        private let defaults: UserDefaults
+        private let defaults: any CodexReviewDefaultsStorage
         private let key: String
         private let decoder = JSONDecoder()
         private let encoder = JSONEncoder()
 
-        public init(
+        public convenience init(
             defaults: UserDefaults = .standard,
             key: String = "codexReview.runtimePreferences"
         ) {
-            self.defaults = defaults
+            self.init(storage: defaults, key: key)
+        }
+
+        package init(storage: any CodexReviewDefaultsStorage, key: String) {
+            self.defaults = storage
             self.key = key
         }
 

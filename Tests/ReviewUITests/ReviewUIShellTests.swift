@@ -462,11 +462,7 @@ extension ReviewUITests {
     }
 
     @Test func sidebarPreferencesPersistMenuSelectionsAcrossWindowControllers() async throws {
-        let defaultsContext = try makeSidebarJobFilterDefaultsForTesting()
-        let defaults = defaultsContext.defaults
-        defer {
-            defaults.removePersistentDomain(forName: defaultsContext.suiteName)
-        }
+        let defaults = InMemoryCodexReviewDefaultsStorage()
         let combinedFilter: SidebarJobFilter = [.running, .latestFinished]
 
         do {
@@ -554,11 +550,7 @@ extension ReviewUITests {
     }
 
     @Test func sidebarPreferencesUseDefaultsForInvalidPersistedValues() async throws {
-        let defaultsContext = try makeSidebarJobFilterDefaultsForTesting()
-        let defaults = defaultsContext.defaults
-        defer {
-            defaults.removePersistentDomain(forName: defaultsContext.suiteName)
-        }
+        let defaults = InMemoryCodexReviewDefaultsStorage()
         defaults.set("invalid-filter", forKey: ReviewMonitorSidebar.JobFilterPersistence.defaultsKey)
         defaults.set("invalid-order", forKey: ReviewMonitorSidebar.WorkspaceSortOrderPersistence.defaultsKey)
 
@@ -1889,11 +1881,4 @@ extension ReviewUITests {
         #expect(transport.workspaceFindingSnapshotForTesting.isShowingNoFindingsState == false)
         #expect(accessibilityValue.isEmpty == false)
     }
-}
-
-private func makeSidebarJobFilterDefaultsForTesting() throws -> (defaults: UserDefaults, suiteName: String) {
-    let suiteName = "ReviewMonitorSidebarJobFilterDefaultsTests-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
-    defaults.removePersistentDomain(forName: suiteName)
-    return (defaults, suiteName)
 }

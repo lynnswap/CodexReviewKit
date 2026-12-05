@@ -65,7 +65,7 @@ public final class ReviewMonitorWindowController: NSWindowController {
     convenience init(
         store: CodexReviewStore,
         contentTransitionAnimator: @escaping ReviewMonitorContentTransitionAnimator,
-        sidebarJobFilterDefaults: UserDefaults? = .standard,
+        sidebarJobFilterDefaults: (any CodexReviewDefaultsStorage)? = UserDefaults.standard,
         showSettings: (@MainActor () -> Void)? = nil,
         notificationCenter: NotificationCenter = .default
     ) {
@@ -83,7 +83,7 @@ public final class ReviewMonitorWindowController: NSWindowController {
         store: CodexReviewStore,
         contentTransitionAnimator: @escaping ReviewMonitorContentTransitionAnimator,
         frameAutosaveName: NSWindow.FrameAutosaveName,
-        sidebarJobFilterDefaults: UserDefaults? = .standard,
+        sidebarJobFilterDefaults: (any CodexReviewDefaultsStorage)? = UserDefaults.standard,
         showSettings: (@MainActor () -> Void)? = nil,
         notificationCenter: NotificationCenter = .default
     ) {
@@ -154,7 +154,7 @@ public final class ReviewMonitorWindowController: NSWindowController {
 
     private static func makeUIState(
         auth: CodexReviewAuthModel,
-        sidebarJobFilterDefaults: UserDefaults?
+        sidebarJobFilterDefaults: (any CodexReviewDefaultsStorage)?
     ) -> ReviewMonitorUIState {
         guard let sidebarJobFilterDefaults else {
             return ReviewMonitorUIState(auth: auth)
@@ -187,7 +187,7 @@ extension ReviewMonitorSidebar {
 enum JobFilterPersistence {
     static let defaultsKey = "CodexReviewKit.ReviewMonitor.sidebarJobFilter"
 
-    static func load(from defaults: UserDefaults) -> SidebarJobFilter {
+    static func load(from defaults: any CodexReviewDefaultsStorage) -> SidebarJobFilter {
         guard let rawValue = defaults.string(forKey: defaultsKey),
               let filter = SidebarJobFilter(persistedValue: rawValue)
         else {
@@ -196,7 +196,7 @@ enum JobFilterPersistence {
         return filter
     }
 
-    static func save(_ filter: SidebarJobFilter, to defaults: UserDefaults) {
+    static func save(_ filter: SidebarJobFilter, to defaults: any CodexReviewDefaultsStorage) {
         defaults.set(filter.persistedValue, forKey: defaultsKey)
     }
 }
@@ -204,7 +204,7 @@ enum JobFilterPersistence {
 enum WorkspaceSortOrderPersistence {
     static let defaultsKey = "CodexReviewKit.ReviewMonitor.sidebarWorkspaceSortOrder"
 
-    static func load(from defaults: UserDefaults) -> SidebarWorkspaceSortOrder {
+    static func load(from defaults: any CodexReviewDefaultsStorage) -> SidebarWorkspaceSortOrder {
         guard let rawValue = defaults.string(forKey: defaultsKey),
               let sortOrder = SidebarWorkspaceSortOrder(rawValue: rawValue)
         else {
@@ -213,7 +213,7 @@ enum WorkspaceSortOrderPersistence {
         return sortOrder
     }
 
-    static func save(_ sortOrder: SidebarWorkspaceSortOrder, to defaults: UserDefaults) {
+    static func save(_ sortOrder: SidebarWorkspaceSortOrder, to defaults: any CodexReviewDefaultsStorage) {
         defaults.set(sortOrder.rawValue, forKey: defaultsKey)
     }
 }
