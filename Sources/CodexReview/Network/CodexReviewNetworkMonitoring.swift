@@ -104,11 +104,12 @@ private final class NWPathMonitorBox: @unchecked Sendable {
     }
 
     func start() {
+        // The handler delivers the first evaluated path. `currentPath` is unsatisfied
+        // until then, so yielding it could leave a stale outage as the newest snapshot.
         monitor.pathUpdateHandler = { [continuation] path in
             continuation.yield(Self.snapshot(from: path))
         }
         monitor.start(queue: queue)
-        continuation.yield(Self.snapshot(from: monitor.currentPath))
     }
 
     func cancel() {
