@@ -228,12 +228,10 @@ struct CodexReviewHostTests {
     }
 
     @Test func userDefaultsRuntimePreferencesStoreRoundTripsNormalizedPreferences() throws {
-        let suiteName = "CodexReviewRuntime.PreferencesStoreTests-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer {
-            defaults.removePersistentDomain(forName: suiteName)
-        }
-        let store = CodexReviewRuntime.UserDefaultsPreferencesStore(defaults: defaults)
+        let store = CodexReviewRuntime.UserDefaultsPreferencesStore(
+            storage: InMemoryCodexReviewDefaultsStorage(),
+            key: "codexReview.runtimePreferences"
+        )
 
         try store.save(.init(
             codexHomePath: " /tmp/codex-review-home ",
