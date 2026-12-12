@@ -2872,7 +2872,7 @@ struct ReviewUITests {
         store.loadForTesting(
             serverState: .running,
             workspaces: [firstWorkspace, secondWorkspace],
-            jobs: [firstJob, secondJob]
+            jobs: [secondJob, firstJob]
         )
         let backend = makeWindowHarness(store: store)
         let viewController = backend.viewController
@@ -2891,8 +2891,10 @@ struct ReviewUITests {
         let selectedSection = try #require(sidebar.selectedWorkspaceSectionForTesting)
         #expect(selectedSection.title == "CodexReviewKit")
         #expect(selectedSection.workspaceCWDs == [firstWorkspace.cwd, secondWorkspace.cwd])
-        #expect(transport.workspaceFindingSnapshotForTesting.text.contains("Keep first worktree visible"))
-        #expect(transport.workspaceFindingSnapshotForTesting.text.contains("Keep second worktree visible"))
+        let text = transport.workspaceFindingSnapshotForTesting.text
+        let first = try #require(text.range(of: "Keep first worktree visible"))
+        let second = try #require(text.range(of: "Keep second worktree visible"))
+        #expect(first.lowerBound < second.lowerBound)
         #expect(transport.workspaceFindingSnapshotForTesting.text.contains("Sources/First.swift:1-1"))
         #expect(transport.workspaceFindingSnapshotForTesting.text.contains("Sources/Second.swift:2-2"))
         try await waitForCondition {
