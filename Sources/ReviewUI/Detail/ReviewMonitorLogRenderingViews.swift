@@ -11,7 +11,7 @@ struct ResolvedDecoration: Equatable {
 final class ReviewMonitorLogDecorationView: NSView {
     var decorations: [ReviewMonitorLog.ResolvedDecoration] = [] {
         didSet {
-            needsDisplay = true
+            if decorations != oldValue { needsDisplay = true }
         }
     }
 
@@ -285,7 +285,7 @@ struct WordFadeAnimation {
 final class ReviewMonitorLogSelectionView: NSView {
     var selectionRects: [NSRect] = [] {
         didSet {
-            needsDisplay = true
+            if selectionRects != oldValue { needsDisplay = true }
         }
     }
 

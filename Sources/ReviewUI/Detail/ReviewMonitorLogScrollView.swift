@@ -1650,6 +1650,10 @@ extension ReviewMonitorLogScrollView {
         logDocumentView.accessibilitySelectedText()
     }
 
+    var selectionRectsForTesting: [NSRect] {
+        logDocumentView.selectionRectsForTesting
+    }
+
     var selectedRangeForTesting: NSRange {
         logDocumentView.selectedRangeForTesting
     }
