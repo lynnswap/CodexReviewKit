@@ -335,6 +335,26 @@ struct ReviewHistoryDatabaseTests {
         #expect(sortOrders == ["first": 1, "second": 0])
     }
 
+    @Test("ordering accepts unchanged positions and rolls back updates before a missing review")
+    func missingReviewOrder() async throws {
+        let (database, _) = try ReviewHistoryTestSupport.database()
+        try await database.recordAccepted(ReviewHistoryTestSupport.started(id: "known", cwd: "/tmp/known"))
+        try await database.saveOrdering(.init(
+            workspaces: [.init(cwd: "/tmp/known", sortOrder: 0)],
+            reviews: [.init(id: "known", sortOrder: 0)]
+        ))
+
+        await #expect(throws: ReviewHistoryDatabaseError.reviewNotFound("missing")) {
+            try await database.saveOrdering(.init(
+                workspaces: [.init(cwd: "/tmp/known", sortOrder: 2)],
+                reviews: [.init(id: "missing", sortOrder: 1)]
+            ))
+        }
+
+        let restored = try #require(try await database.load(retentionPolicy: .default).first)
+        #expect(restored.started.workspaceSortOrder == 0)
+    }
+
     @Test("applies workspace and global retention and returns exact removed IDs")
     func retention() async throws {
         let (database, _) = try ReviewHistoryTestSupport.database(

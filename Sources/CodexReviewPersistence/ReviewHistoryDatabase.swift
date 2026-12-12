@@ -36,16 +36,26 @@ package actor ReviewHistoryDatabase: ReviewHistoryPersistence {
         let database = try preparedDatabase()
         let timestamp = now()
         return try write(database) { db in
-            _ = try Self.decodeAll(in: db)
-            try Self.backfillWorkspaceMetadata(in: db)
-            try Self.finalizeOrphanedReviews(in: db, committedAt: timestamp)
-            _ = try ReviewHistoryRetention.prune(
+            var records: [RestoredReviewRecord] = []
+            try Self.forEachReview(in: db) { row, decoded in
+                switch decoded {
+                case .terminal(let record):
+                    records.append(record)
+                case .active(let started):
+                    let terminal = try Self.finalizeOrphan(row, in: db, committedAt: timestamp)
+                    records.append(try RestoredReviewRecord(started: started, terminal: terminal))
+                }
+            }
+            let removedIDs = try ReviewHistoryRetention.prune(
                 in: db,
                 policy: retentionPolicy,
                 protecting: nil
             )
             try ReviewHistoryRetention.deleteEmptyWorkspaces(in: db)
-            return try Self.decodeAllRestored(in: db)
+            records.removeAll { removedIDs.contains($0.started.id) }
+            try Self.backfillWorkspaceMetadata(for: &records, in: db)
+            records.sort(by: Self.restorationOrder)
+            return records
         }
     }
 
@@ -58,7 +68,7 @@ package actor ReviewHistoryDatabase: ReviewHistoryPersistence {
             updatedAt: timestamp
         )
         try write(database) { db in
-            guard try ReviewRecordRow.where({ $0.id.eq(record.id) }).fetchOne(db) == nil else {
+            guard try ReviewRecordRow.find(record.id).select({ $0.id }).fetchOne(db) == nil else {
                 throw ReviewHistoryDatabaseError.duplicateReview(record.id)
             }
             try Self.insertWorkspaceIfMissing(encoded.workspace, in: db)
@@ -145,30 +155,27 @@ package actor ReviewHistoryDatabase: ReviewHistoryPersistence {
         let timestamp = ReviewHistoryTimestamp.encode(now())
         try Self.validate(ordering)
         try write(database) { db in
-            let existingWorkspaces = Set(try ReviewWorkspaceRow.fetchAll(db).map(\.cwd))
-            let existingReviews = Set(try ReviewRecordRow.fetchAll(db).map(\.id))
-
             for workspace in ordering.workspaces {
-                guard existingWorkspaces.contains(workspace.cwd) else {
+                try ReviewWorkspaceRow.find(workspace.cwd)
+                    .update { $0.sortOrder = workspace.sortOrder }
+                    .execute(db)
+                guard db.changesCount == 1 else {
                     throw ReviewHistoryDatabaseError.invalidRecord(
                         id: workspace.cwd,
                         reason: "ordering references an unknown workspace"
                     )
                 }
-                try ReviewWorkspaceRow.find(workspace.cwd)
-                    .update { $0.sortOrder = workspace.sortOrder }
-                    .execute(db)
             }
             for review in ordering.reviews {
-                guard existingReviews.contains(review.id) else {
-                    throw ReviewHistoryDatabaseError.reviewNotFound(review.id)
-                }
                 try ReviewRecordRow.find(review.id)
                     .update {
                         $0.sortOrder = review.sortOrder
                         $0.updatedAt = #bind(timestamp)
                     }
                     .execute(db)
+                guard db.changesCount == 1 else {
+                    throw ReviewHistoryDatabaseError.reviewNotFound(review.id)
+                }
             }
             try Self.validateUniqueReviewSortOrders(in: db)
         }
@@ -202,15 +209,15 @@ package actor ReviewHistoryDatabase: ReviewHistoryPersistence {
     package func deleteAllTerminalReviews() async throws -> ReviewHistoryMutationResult {
         let database = try preparedDatabase()
         return try write(database) { db in
-            _ = try Self.decodeAll(in: db)
-            let terminalIDs = try ReviewRecordRow.fetchAll(db)
-                .filter { $0.phase == "terminal" }
-                .map(\.id)
-            for id in terminalIDs {
-                try ReviewRecordRow.find(id).delete().execute(db)
+            var terminalIDs = Set<String>()
+            try Self.forEachReview(in: db) { row, decoded in
+                if case .terminal = decoded {
+                    terminalIDs.insert(row.id)
+                }
             }
+            try ReviewRecordRow.where { $0.phase.eq("terminal") }.delete().execute(db)
             try ReviewHistoryRetention.deleteEmptyWorkspaces(in: db)
-            return ReviewHistoryMutationResult(removedReviewIDs: Set(terminalIDs))
+            return ReviewHistoryMutationResult(removedReviewIDs: terminalIDs)
         }
     }
 
@@ -276,102 +283,101 @@ package actor ReviewHistoryDatabase: ReviewHistoryPersistence {
         }
     }
 
-    private static func finalizeOrphanedReviews(
+    private static func finalizeOrphan(
+        _ row: ReviewRecordRow,
         in db: Database,
         committedAt: Date
-    ) throws {
-        for row in try ReviewRecordRow.fetchAll(db) where row.phase == "active" || row.phase == "queued" {
-            let terminal = try TerminalReviewRecord(
-                id: row.id,
-                model: nil,
-                terminal: .interrupted(.previousProcessExit),
-                endedAt: nil,
-                summary: "The previous review process exited before completion.",
-                canonicalReview: nil,
-                parsedResult: nil
-            )
-            let encoded = try ReviewHistoryRecordCodec.encodeTerminal(
-                terminal,
-                replacing: row,
-                terminalCommittedAt: committedAt,
-                updatedAt: committedAt
-            )
-            try updateTerminal(encoded.review, in: db)
-        }
+    ) throws -> TerminalReviewRecord {
+        let terminal = try TerminalReviewRecord(
+            id: row.id,
+            model: nil,
+            terminal: .interrupted(.previousProcessExit),
+            endedAt: nil,
+            summary: "The previous review process exited before completion.",
+            canonicalReview: nil,
+            parsedResult: nil
+        )
+        let encoded = try ReviewHistoryRecordCodec.encodeTerminal(
+            terminal,
+            replacing: row,
+            terminalCommittedAt: committedAt,
+            updatedAt: committedAt
+        )
+        try updateTerminal(encoded.review, in: db)
+        return terminal
     }
 
     private static func backfillWorkspaceMetadata(
+        for records: inout [RestoredReviewRecord],
         in db: Database,
         fileManager: FileManager = .default
     ) throws {
-        for workspace in try ReviewWorkspaceRow.fetchAll(db)
-        where workspace.repositoryIdentity == nil
-            && workspace.displayTitle == nil
-            && workspace.kind == nil
-            && fileManager.fileExists(atPath: workspace.cwd) {
-            let metadata = ReviewWorkspaceMetadata.resolve(
-                cwd: workspace.cwd,
-                fileManager: fileManager
-            )
-            try ReviewWorkspaceRow.find(workspace.cwd)
-                .update {
+        let missing = Set(records.compactMap { record in
+            record.started.workspaceMetadata == nil ? record.started.cwd : nil
+        })
+        var metadataByCWD: [String: ReviewWorkspaceMetadata] = [:]
+        for cwd in missing where fileManager.fileExists(atPath: cwd) {
+            let metadata = ReviewWorkspaceMetadata.resolve(cwd: cwd, fileManager: fileManager)
+            guard let workspace = try ReviewWorkspaceRow.find(cwd)
+                .update(set: {
                     $0.repositoryIdentity = #bind(metadata.repositoryIdentity)
                     $0.displayTitle = #bind(metadata.displayTitle)
                     $0.kind = #bind(metadata.kind.rawValue)
-                }
-                .execute(db)
+                })
+                .returning(\.self)
+                .fetchOne(db)
+            else {
+                throw ReviewHistoryDatabaseError.invalidRecord(id: cwd, reason: "workspace row is missing")
+            }
+            metadataByCWD[cwd] = try ReviewHistoryRecordCodec.decodeWorkspaceMetadata(
+                workspace, reviewID: cwd
+            )
+        }
+        guard !metadataByCWD.isEmpty else { return }
+        for index in records.indices where records[index].started.workspaceMetadata == nil {
+            records[index].started.workspaceMetadata = metadataByCWD[records[index].started.cwd]
         }
     }
 
-    private static func decodeAll(in db: Database) throws -> [DecodedReviewHistoryRow] {
+    private static func forEachReview(
+        in db: Database,
+        _ body: (ReviewRecordRow, DecodedReviewHistoryRow) throws -> Void
+    ) throws {
         let workspaces = try ReviewWorkspaceRow.fetchAll(db)
         let workspacesByCWD = Dictionary(uniqueKeysWithValues: workspaces.map { ($0.cwd, $0) })
         let reviews = try ReviewRecordRow.fetchAll(db)
-        try validateUniqueReviewSortOrders(reviews)
+        try validateUniqueReviewSortOrders(reviews.lazy.map { ($0.id, $0.sortOrder) })
         let findingsByReviewID = Dictionary(
             grouping: try ReviewFindingRow.fetchAll(db),
             by: \.reviewID
         )
-        return try reviews.map { row in
+        for row in reviews {
             guard let workspace = workspacesByCWD[row.cwd] else {
                 throw ReviewHistoryDatabaseError.invalidRecord(
                     id: row.id,
                     reason: "workspace row is missing"
                 )
             }
-            return try ReviewHistoryRecordCodec.decode(
+            let decoded = try ReviewHistoryRecordCodec.decode(
                 row,
                 workspace: workspace,
                 findings: findingsByReviewID[row.id] ?? []
             )
+            try body(row, decoded)
         }
     }
 
-    private static func decodeAllRestored(in db: Database) throws -> [RestoredReviewRecord] {
-        let decoded = try decodeAll(in: db)
-        let records = try decoded.map { value -> RestoredReviewRecord in
-            switch value {
-            case .terminal(let record):
-                return record
-            case .active(let started):
-                throw ReviewHistoryDatabaseError.invalidRecord(
-                    id: started.id,
-                    reason: "startup orphan finalization left an active row"
-                )
-            }
+    private static func restorationOrder(_ lhs: RestoredReviewRecord, _ rhs: RestoredReviewRecord) -> Bool {
+        if lhs.started.workspaceSortOrder != rhs.started.workspaceSortOrder {
+            return lhs.started.workspaceSortOrder < rhs.started.workspaceSortOrder
         }
-        return records.sorted { lhs, rhs in
-            if lhs.started.workspaceSortOrder != rhs.started.workspaceSortOrder {
-                return lhs.started.workspaceSortOrder < rhs.started.workspaceSortOrder
-            }
-            if lhs.started.cwd != rhs.started.cwd {
-                return lhs.started.cwd < rhs.started.cwd
-            }
-            if lhs.started.sortOrder != rhs.started.sortOrder {
-                return lhs.started.sortOrder < rhs.started.sortOrder
-            }
-            return lhs.started.id < rhs.started.id
+        if lhs.started.cwd != rhs.started.cwd {
+            return lhs.started.cwd < rhs.started.cwd
         }
+        if lhs.started.sortOrder != rhs.started.sortOrder {
+            return lhs.started.sortOrder < rhs.started.sortOrder
+        }
+        return lhs.started.id < rhs.started.id
     }
 
     private static func decode(
@@ -495,25 +501,29 @@ package actor ReviewHistoryDatabase: ReviewHistoryPersistence {
     }
 
     private static func validateUniqueReviewSortOrders(in db: Database) throws {
-        try validateUniqueReviewSortOrders(ReviewRecordRow.fetchAll(db))
+        try validateUniqueReviewSortOrders(
+            ReviewRecordRow.select { ($0.id, $0.sortOrder) }.fetchAll(db)
+        )
     }
 
-    private static func validateUniqueReviewSortOrders(_ reviews: [ReviewRecordRow]) throws {
+    private static func validateUniqueReviewSortOrders(
+        _ reviews: some Sequence<(String, Double)>
+    ) throws {
         var reviewIDsBySortOrder: [Double: String] = [:]
-        for review in reviews {
-            guard review.sortOrder.isFinite else {
+        for (id, sortOrder) in reviews {
+            guard sortOrder.isFinite else {
                 throw ReviewHistoryDatabaseError.invalidRecord(
-                    id: review.id,
+                    id: id,
                     reason: "review ordering is non-finite"
                 )
             }
-            if let existingID = reviewIDsBySortOrder[review.sortOrder] {
+            if let existingID = reviewIDsBySortOrder[sortOrder] {
                 throw ReviewHistoryDatabaseError.invalidRecord(
-                    id: review.id,
+                    id: id,
                     reason: "review order duplicates \(existingID)"
                 )
             }
-            reviewIDsBySortOrder[review.sortOrder] = review.id
+            reviewIDsBySortOrder[sortOrder] = id
         }
     }
 }
