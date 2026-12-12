@@ -389,14 +389,18 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         )
     }
 
-    package func applySettings(_ edits: [CodexReviewSettings.Edit]) async throws -> CodexReviewSettings.Snapshot {
+    package func applySettings(_ edits: [CodexReviewSettings.Edit]) async throws -> CodexReviewSettings.WriteStatus {
+        guard !edits.isEmpty else { return .applied }
         _ = try await client.initialize()
-        if edits.isEmpty == false {
-            let _: AppServerAPI.Config.BatchWrite.Response = try await client.send(AppServerAPI.Config.BatchWrite.Request(
-                params: .init(edits: edits.map(AppServerAPI.Config.Edit.init))
-            ))
+        let changes = edits.map(AppServerAPI.Config.Edit.init)
+        let response = try await client.send(AppServerAPI.Config.BatchWrite.Request(
+            params: .init(edits: changes)
+        ))
+        // A deletion can expose a lower-priority value even when Codex reports "ok".
+        guard response.status == "ok", !changes.contains(where: { $0.value == .null }) else {
+            return .requiresRefresh
         }
-        return try await readSettings()
+        return .applied
     }
 
     package func readAuth() async throws -> CodexReviewBackendModel.Account.Snapshot? {
