@@ -14,440 +14,6 @@ public final class CodexReviewJob: Identifiable, Hashable {
         case suffix
     }
 
-    private struct GroupKey: Hashable {
-        var kind: ReviewLogEntry.Kind
-        var audience: ReviewLogEntry.Audience
-        var groupID: String
-    }
-
-    private struct RenderedBlock {
-        var kind: ReviewLogEntry.Kind
-        var audience: ReviewLogEntry.Audience
-        var groupID: String?
-        var text: String
-    }
-
-    package enum LogMutation: Sendable, Equatable {
-        case reload
-        case append
-    }
-
-    private struct ProjectionAccumulator {
-        enum JoinMode {
-            case rendered
-            case rawLines
-        }
-
-        let joinMode: JoinMode
-        private(set) var text = ""
-        private(set) var hasVisibleSections = false
-        private(set) var lastBlockIndex: Int?
-
-        mutating func appendSection(_ section: String, at blockIndex: Int) -> String {
-            let appended: String
-            if hasVisibleSections == false {
-                text = section
-                hasVisibleSections = true
-                lastBlockIndex = blockIndex
-                return section
-            }
-
-            switch joinMode {
-            case .rawLines:
-                appended = "\n" + section
-            case .rendered:
-                if section.isEmpty {
-                    appended = "\n\n"
-                } else if text.hasSuffix("\n\n") {
-                    appended = section
-                } else if text.hasSuffix("\n") || section.hasPrefix("\n") {
-                    appended = "\n" + section
-                } else {
-                    appended = "\n\n" + section
-                }
-            }
-
-            text += appended
-            lastBlockIndex = blockIndex
-            return appended
-        }
-
-        mutating func appendToCurrentSection(_ suffix: String) {
-            guard suffix.isEmpty == false else {
-                return
-            }
-            text += suffix
-        }
-    }
-
-    private struct LogState {
-        var blocks: [RenderedBlock]
-        var indexByGroup: [GroupKey: Int]
-        var logProjection: ProjectionAccumulator
-        var reviewOutputProjection: ProjectionAccumulator
-        var activityProjection: ProjectionAccumulator
-        var errorProjection: ProjectionAccumulator
-        var rawProjection: ProjectionAccumulator
-        var cappedProjection: ProjectionAccumulator
-
-        init(
-            blocks: [RenderedBlock],
-            indexByGroup: [GroupKey: Int],
-            logProjection: ProjectionAccumulator,
-            reviewOutputProjection: ProjectionAccumulator,
-            activityProjection: ProjectionAccumulator,
-            errorProjection: ProjectionAccumulator,
-            rawProjection: ProjectionAccumulator,
-            cappedProjection: ProjectionAccumulator
-        ) {
-            self.blocks = blocks
-            self.indexByGroup = indexByGroup
-            self.logProjection = logProjection
-            self.reviewOutputProjection = reviewOutputProjection
-            self.activityProjection = activityProjection
-            self.errorProjection = errorProjection
-            self.rawProjection = rawProjection
-            self.cappedProjection = cappedProjection
-        }
-
-        init(entries: [ReviewLogEntry]) {
-            self = Self.rebuild(entries: entries)
-        }
-
-        var logText: String {
-            logProjection.text
-        }
-
-        var rawLogText: String {
-            rawProjection.text
-        }
-
-        var reviewOutputText: String {
-            reviewOutputProjection.text
-        }
-
-        var activityLogText: String {
-            activityProjection.text
-        }
-
-        var diagnosticText: String {
-            CodexReviewJob.combinedText(
-                sections: [
-                    errorProjection.text,
-                    rawProjection.text,
-                ]
-            )
-        }
-
-        var cappedBytes: Int {
-            cappedProjection.text.utf8.count
-        }
-
-        static func rebuild(entries: [ReviewLogEntry]) -> LogState {
-            var state = LogState(
-                blocks: [],
-                indexByGroup: [:],
-                logProjection: .init(joinMode: .rendered),
-                reviewOutputProjection: .init(joinMode: .rendered),
-                activityProjection: .init(joinMode: .rendered),
-                errorProjection: .init(joinMode: .rendered),
-                rawProjection: .init(joinMode: .rawLines),
-                cappedProjection: .init(joinMode: .rendered)
-            )
-
-            for entry in entries {
-                if let key = CodexReviewJob.mergeKey(for: entry) {
-                    if let index = state.indexByGroup[key] {
-                        if entry.replacesGroup {
-                            state.blocks[index].text = entry.text
-                        } else {
-                            state.blocks[index].text.append(entry.text)
-                        }
-                        continue
-                    }
-                    state.indexByGroup[key] = state.blocks.count
-                }
-
-                state.blocks.append(.init(
-                    kind: entry.kind,
-                    audience: entry.audience,
-                    groupID: entry.groupID,
-                    text: entry.text
-                ))
-            }
-
-            for (index, block) in state.blocks.enumerated() {
-                state.ingestBlock(block, at: index)
-            }
-            return state
-        }
-
-        func supportsIncrementalAppend(_ entry: ReviewLogEntry) -> Bool {
-            guard entry.replacesGroup == false,
-                  let key = CodexReviewJob.mergeKey(for: entry),
-                  let blockIndex = indexByGroup[key]
-            else {
-                return entry.replacesGroup == false
-            }
-            return blockIndex == blocks.indices.last
-        }
-
-        mutating func append(_ entry: ReviewLogEntry) {
-            if let key = CodexReviewJob.mergeKey(for: entry) {
-                if let blockIndex = indexByGroup[key] {
-                    let oldText = blocks[blockIndex].text
-                    precondition(entry.replacesGroup == false && blockIndex == blocks.indices.last)
-
-                    blocks[blockIndex].text.append(entry.text)
-                    let newText = blocks[blockIndex].text
-                    appendTailGroupDelta(
-                        block: blocks[blockIndex],
-                        oldText: oldText,
-                        newText: newText,
-                        blockIndex: blockIndex,
-                        delta: entry.text
-                    )
-                    return
-                }
-
-                indexByGroup[key] = blocks.count
-            }
-
-            let blockIndex = blocks.count
-            let block = RenderedBlock(
-                kind: entry.kind,
-                audience: entry.audience,
-                groupID: entry.groupID,
-                text: entry.text
-            )
-            blocks.append(block)
-            appendTailBlock(block, at: blockIndex)
-        }
-
-        private mutating func ingestBlock(_ block: RenderedBlock, at index: Int) {
-            _ = Self.updateRenderedProjection(
-                &logProjection,
-                block: block,
-                blockIndex: index,
-                visibleKinds: CodexReviewJob.displayedLogKinds,
-                includeEmptyDiagnostic: true
-            )
-            _ = Self.updateRenderedProjection(
-                &reviewOutputProjection,
-                block: block,
-                blockIndex: index,
-                visibleKinds: CodexReviewJob.reviewOutputKinds,
-                includeEmptyDiagnostic: false
-            )
-            _ = Self.updateRenderedProjection(
-                &activityProjection,
-                block: block,
-                blockIndex: index,
-                visibleKinds: CodexReviewJob.activityKinds,
-                includeEmptyDiagnostic: false
-            )
-            _ = Self.updateRenderedProjection(
-                &errorProjection,
-                block: block,
-                blockIndex: index,
-                visibleKinds: [.error],
-                includeEmptyDiagnostic: false
-            )
-            _ = Self.updateRenderedProjection(
-                &cappedProjection,
-                block: block,
-                blockIndex: index,
-                visibleKinds: CodexReviewJob.cappedLogKinds,
-                includeEmptyDiagnostic: false,
-                includeDeveloperAudience: true
-            )
-            if block.kind == .diagnostic {
-                _ = rawProjection.appendSection(block.text, at: index)
-            }
-        }
-
-        private mutating func appendTailBlock(
-            _ block: RenderedBlock,
-            at blockIndex: Int
-        ) {
-            _ = Self.updateRenderedProjection(
-                &logProjection,
-                block: block,
-                blockIndex: blockIndex,
-                visibleKinds: CodexReviewJob.displayedLogKinds,
-                includeEmptyDiagnostic: true
-            )
-            _ = Self.updateRenderedProjection(
-                &reviewOutputProjection,
-                block: block,
-                blockIndex: blockIndex,
-                visibleKinds: CodexReviewJob.reviewOutputKinds,
-                includeEmptyDiagnostic: false
-            )
-            _ = Self.updateRenderedProjection(
-                &activityProjection,
-                block: block,
-                blockIndex: blockIndex,
-                visibleKinds: CodexReviewJob.activityKinds,
-                includeEmptyDiagnostic: false
-            )
-            _ = Self.updateRenderedProjection(
-                &errorProjection,
-                block: block,
-                blockIndex: blockIndex,
-                visibleKinds: [.error],
-                includeEmptyDiagnostic: false
-            )
-            _ = Self.updateRenderedProjection(
-                &cappedProjection,
-                block: block,
-                blockIndex: blockIndex,
-                visibleKinds: CodexReviewJob.cappedLogKinds,
-                includeEmptyDiagnostic: false,
-                includeDeveloperAudience: true
-            )
-            if block.kind == .diagnostic {
-                _ = rawProjection.appendSection(block.text, at: blockIndex)
-            }
-        }
-
-        private mutating func appendTailGroupDelta(
-            block: RenderedBlock,
-            oldText: String,
-            newText: String,
-            blockIndex: Int,
-            delta: String
-        ) {
-            _ = Self.updateTailProjection(
-                &logProjection,
-                kind: block.kind,
-                audience: block.audience,
-                oldText: oldText,
-                newText: newText,
-                blockIndex: blockIndex,
-                delta: delta,
-                visibleKinds: CodexReviewJob.displayedLogKinds,
-                includeEmptyDiagnostic: true
-            )
-            _ = Self.updateTailProjection(
-                &reviewOutputProjection,
-                kind: block.kind,
-                audience: block.audience,
-                oldText: oldText,
-                newText: newText,
-                blockIndex: blockIndex,
-                delta: delta,
-                visibleKinds: CodexReviewJob.reviewOutputKinds,
-                includeEmptyDiagnostic: false
-            )
-            _ = Self.updateTailProjection(
-                &activityProjection,
-                kind: block.kind,
-                audience: block.audience,
-                oldText: oldText,
-                newText: newText,
-                blockIndex: blockIndex,
-                delta: delta,
-                visibleKinds: CodexReviewJob.activityKinds,
-                includeEmptyDiagnostic: false
-            )
-            _ = Self.updateTailProjection(
-                &errorProjection,
-                kind: block.kind,
-                audience: block.audience,
-                oldText: oldText,
-                newText: newText,
-                blockIndex: blockIndex,
-                delta: delta,
-                visibleKinds: [.error],
-                includeEmptyDiagnostic: false
-            )
-            _ = Self.updateTailProjection(
-                &cappedProjection,
-                kind: block.kind,
-                audience: block.audience,
-                oldText: oldText,
-                newText: newText,
-                blockIndex: blockIndex,
-                delta: delta,
-                visibleKinds: CodexReviewJob.cappedLogKinds,
-                includeEmptyDiagnostic: false,
-                includeDeveloperAudience: true
-            )
-        }
-
-        private static func updateTailProjection(
-            _ projection: inout ProjectionAccumulator,
-            kind: ReviewLogEntry.Kind,
-            audience: ReviewLogEntry.Audience,
-            oldText: String,
-            newText: String,
-            blockIndex: Int,
-            delta: String,
-            visibleKinds: Set<ReviewLogEntry.Kind>,
-            includeEmptyDiagnostic: Bool,
-            includeDeveloperAudience: Bool = false
-        ) -> String? {
-            let wasVisible = CodexReviewJob.isVisibleInRenderedProjection(
-                kind: kind,
-                audience: audience,
-                text: oldText,
-                visibleKinds: visibleKinds,
-                includeEmptyDiagnostic: includeEmptyDiagnostic,
-                includeDeveloperAudience: includeDeveloperAudience
-            )
-            let isVisible = CodexReviewJob.isVisibleInRenderedProjection(
-                kind: kind,
-                audience: audience,
-                text: newText,
-                visibleKinds: visibleKinds,
-                includeEmptyDiagnostic: includeEmptyDiagnostic,
-                includeDeveloperAudience: includeDeveloperAudience
-            )
-
-            switch (wasVisible, isVisible) {
-            case (false, false):
-                return nil
-            case (false, true):
-                return projection.appendSection(newText, at: blockIndex)
-            case (true, true):
-                projection.appendToCurrentSection(delta)
-                return delta
-            case (true, false):
-                return nil
-            }
-        }
-
-        private static func updateRenderedProjection(
-            _ projection: inout ProjectionAccumulator,
-            block: RenderedBlock,
-            blockIndex: Int,
-            visibleKinds: Set<ReviewLogEntry.Kind>,
-            includeEmptyDiagnostic: Bool,
-            includeDeveloperAudience: Bool = false
-        ) -> String? {
-            guard CodexReviewJob.isVisibleInRenderedProjection(
-                kind: block.kind,
-                audience: block.audience,
-                text: block.text,
-                visibleKinds: visibleKinds,
-                includeEmptyDiagnostic: includeEmptyDiagnostic,
-                includeDeveloperAudience: includeDeveloperAudience
-            ) else {
-                return nil
-            }
-            return projection.appendSection(block.text, at: blockIndex)
-        }
-    }
-
-    private struct TrimmedLogState {
-        var entries: [ReviewLogEntry]
-        var logState: LogState
-    }
-
-    @ObservationIgnored
-    private var logState: LogState
-
     public nonisolated let id: String
     public let sessionID: String
     public let cwd: String
@@ -467,15 +33,33 @@ public final class CodexReviewJob: Identifiable, Hashable {
     @ObservationIgnored
     package var completedAgentMessageItemIDs: Set<String>
     public private(set) var logEntries: [ReviewLogEntry]
-    public private(set) var logText: String
-    public private(set) var rawLogText: String
-    public private(set) var reviewOutputText: String
-    public private(set) var activityLogText: String
-    public private(set) var diagnosticText: String
-    package private(set) var cappedLogBytes: Int
-    package private(set) var logRevision: UInt64
-    @ObservationIgnored
-    package private(set) var lastLogMutation: LogMutation
+
+    /// Renders the retained product transcript on demand.
+    public var logText: String {
+        Self.renderedText(logEntries, kinds: Self.displayedLogKinds, includeEmptyDiagnostic: true)
+    }
+
+    public var rawLogText: String {
+        logEntries.lazy.filter { $0.kind == .diagnostic }.map(\.text).joined(separator: "\n")
+    }
+
+    public var reviewOutputText: String {
+        Self.renderedText(logEntries, kinds: Self.reviewOutputKinds)
+    }
+
+    public var activityLogText: String {
+        Self.renderedText(logEntries, kinds: Self.activityKinds)
+    }
+
+    public var diagnosticText: String {
+        Self.joinSectionsPreservingWhitespace([
+            Self.renderedText(logEntries, kinds: [.error]), rawLogText
+        ].filter { !$0.isEmpty })
+    }
+
+    package var cappedLogBytes: Int {
+        Self.cappedBytes(in: logEntries)
+    }
 
     public var isTerminal: Bool {
         core.isTerminal
@@ -502,7 +86,6 @@ public final class CodexReviewJob: Identifiable, Hashable {
         pendingCancellationRequest: ReviewCancellationRequestReceipt? = nil,
         logEntries: [ReviewLogEntry]
     ) {
-        let initialState = Self.trimmedLogState(entries: logEntries)
         self.id = id
         self.sessionID = sessionID
         self.cwd = cwd
@@ -515,16 +98,7 @@ public final class CodexReviewJob: Identifiable, Hashable {
         self.pendingCancellationRequest = pendingCancellationRequest
         self.agentMessagesByItemID = [:]
         self.completedAgentMessageItemIDs = []
-        self.logState = initialState.logState
-        self.logEntries = initialState.entries
-        self.logText = initialState.logState.logText
-        self.rawLogText = initialState.logState.rawLogText
-        self.reviewOutputText = initialState.logState.reviewOutputText
-        self.activityLogText = initialState.logState.activityLogText
-        self.diagnosticText = initialState.logState.diagnosticText
-        self.cappedLogBytes = initialState.logState.cappedBytes
-        self.logRevision = 0
-        self.lastLogMutation = .reload
+        self.logEntries = Self.trimmedEntries(logEntries)
     }
 
     func finish(_ terminal: ReviewTerminalRecord, at date: Date) {
@@ -553,23 +127,14 @@ public final class CodexReviewJob: Identifiable, Hashable {
     }
 
     package func replaceLogEntries(_ entries: [ReviewLogEntry]) {
-        let trimmedState = Self.trimmedLogState(entries: entries)
-        logEntries = trimmedState.entries
-        logState = trimmedState.logState
-        syncLogState(mutation: .reload)
+        logEntries = Self.trimmedEntries(entries)
     }
 
     package func appendLogEntry(_ entry: ReviewLogEntry) {
-        let supportsIncrementalAppend = logState.supportsIncrementalAppend(entry)
-        if supportsIncrementalAppend {
-            logState.append(entry)
-        }
         logEntries.append(entry)
-        if supportsIncrementalAppend == false {
-            logState = LogState(entries: logEntries)
+        if isTerminal {
+            applyReviewLogLimit()
         }
-        let didTrim = core.lifecycle.status.isTerminal ? trimReviewLogToLimit() : false
-        syncLogState(mutation: didTrim || supportsIncrementalAppend == false ? .reload : .append)
     }
 
     package func closeActiveCommandLogEntries(status: String, completedAt: Date) {
@@ -585,80 +150,25 @@ public final class CodexReviewJob: Identifiable, Hashable {
 
     @discardableResult
     package func applyReviewLogLimit() -> Bool {
-        guard trimReviewLogToLimit() else {
-            return false
-        }
-        syncLogState(mutation: .reload)
+        let trimmed = Self.trimmedEntries(logEntries)
+        guard trimmed != logEntries else { return false }
+        logEntries = trimmed
         return true
     }
 
-    @discardableResult
-    private func trimReviewLogToLimit() -> Bool {
-        guard logState.cappedBytes > Self.logLimitBytes else {
-            return false
-        }
-
-        let trimmedState = Self.trimmedLogState(entries: logEntries)
-        guard trimmedState.entries != logEntries else {
-            return false
-        }
-        logEntries = trimmedState.entries
-        logState = trimmedState.logState
-        return true
+    private nonisolated static func cappedBytes(in entries: [ReviewLogEntry]) -> Int {
+        renderedText(entries, kinds: cappedLogKinds, includeDeveloper: true).utf8.count
     }
 
-    package func truncateOrRemoveEntry(
-        at index: Int,
-        keeping direction: TruncationDirection,
-        overflowBytes: Int
-    ) {
-        var entries = logEntries
-        guard entries.indices.contains(index) else {
-            return
-        }
-
-        let entry = entries[index]
-        let retainedBytes = max(0, entry.text.utf8.count - overflowBytes)
-        let truncatedText = switch direction {
-        case .prefix:
-            Self.truncateTextKeepingUTF8Prefix(entry.text, bytes: retainedBytes)
-        case .suffix:
-            Self.truncateTextKeepingUTF8Suffix(entry.text, bytes: retainedBytes)
-        }
-
-        if truncatedText.isEmpty {
-            entries.remove(at: index)
-        } else {
-            entries[index] = entry.retainingText(truncatedText, keeping: direction)
-        }
-        replaceLogEntries(entries)
-    }
-
-    private func syncLogState(mutation: LogMutation) {
-        logText = logState.logText
-        rawLogText = logState.rawLogText
-        reviewOutputText = logState.reviewOutputText
-        activityLogText = logState.activityLogText
-        diagnosticText = logState.diagnosticText
-        cappedLogBytes = logState.cappedBytes
-        lastLogMutation = mutation
-        logRevision &+= 1
-    }
-
-    private nonisolated static func trimmedLogState(entries initialEntries: [ReviewLogEntry]) -> TrimmedLogState {
-        var entries = initialEntries
-        var logState = LogState(entries: entries)
-
-        while logState.cappedBytes > logLimitBytes {
-            let overflowBytes = logState.cappedBytes - logLimitBytes
-            guard let trimmedEntries = trimOnce(entries: entries, overflowBytes: overflowBytes) else {
-                break
+    private nonisolated static func trimmedEntries(_ initial: [ReviewLogEntry]) -> [ReviewLogEntry] {
+        var entries = initial
+        while true {
+            let overflow = cappedBytes(in: entries) - logLimitBytes
+            guard overflow > 0, let trimmed = trimOnce(entries: entries, overflowBytes: overflow) else {
+                return entries
             }
-            entries = trimmedEntries
-            logState = LogState(entries: entries)
+            entries = trimmed
         }
-
-        return .init(entries: entries, logState: logState)
     }
 
     private nonisolated static func trimOnce(
@@ -797,25 +307,32 @@ public final class CodexReviewJob: Identifiable, Hashable {
         return String(reversedCharacters.reversed())
     }
 
-    private nonisolated static func combinedText(sections: [String]) -> String {
-        joinSectionsPreservingWhitespace(
-            sections.filter { $0.isEmpty == false }
-        )
-    }
-
-    private nonisolated static func mergeKey(for entry: ReviewLogEntry) -> GroupKey? {
-        guard let groupID = entry.groupID,
-              groupID.isEmpty == false
-        else {
-            return nil
+    private nonisolated static func renderedText(
+        _ entries: [ReviewLogEntry],
+        kinds: Set<ReviewLogEntry.Kind>,
+        includeEmptyDiagnostic: Bool = false,
+        includeDeveloper: Bool = false
+    ) -> String {
+        var sections: [(kind: ReviewLogEntry.Kind, text: String)] = []
+        var indexByGroup: [ReviewLogEntry.GroupKey: Int] = [:]
+        for entry in entries where kinds.contains(entry.kind) && (includeDeveloper || entry.audience == .product) {
+            if let key = entry.mergeKey {
+                if let index = indexByGroup[key] {
+                    if entry.replacesGroup {
+                        sections[index].text = entry.text
+                    } else {
+                        sections[index].text.append(entry.text)
+                    }
+                    continue
+                }
+                indexByGroup[key] = sections.count
+            }
+            sections.append((entry.kind, entry.text))
         }
-
-        switch entry.kind {
-        case .agentMessage, .command, .commandOutput, .plan, .reasoning, .reasoningSummary, .rawReasoning, .contextCompaction:
-            return GroupKey(kind: entry.kind, audience: entry.audience, groupID: groupID)
-        case .todoList, .toolCall, .diagnostic, .error, .progress, .event:
-            return nil
-        }
+        return joinSectionsPreservingWhitespace(sections.compactMap { section in
+            if section.kind == .diagnostic && includeEmptyDiagnostic { return section.text }
+            return section.text.isEmpty ? nil : section.text
+        })
     }
 
     private nonisolated static func activeCommandClosingEntries(
@@ -823,11 +340,11 @@ public final class CodexReviewJob: Identifiable, Hashable {
         status: String,
         completedAt: Date
     ) -> [ReviewLogEntry] {
-        var latestCommandByKey: [GroupKey: ReviewLogEntry] = [:]
-        var orderedKeys: [GroupKey] = []
+        var latestCommandByKey: [ReviewLogEntry.GroupKey: ReviewLogEntry] = [:]
+        var orderedKeys: [ReviewLogEntry.GroupKey] = []
 
         for entry in entries where entry.kind == .command {
-            guard let key = mergeKey(for: entry) else {
+            guard let key = entry.mergeKey else {
                 continue
             }
             if latestCommandByKey[key] == nil {
@@ -844,26 +361,6 @@ public final class CodexReviewJob: Identifiable, Hashable {
             }
             return entry.closingActiveCommandEntry(status: status, completedAt: completedAt)
         }
-    }
-
-    private nonisolated static func isVisibleInRenderedProjection(
-        kind: ReviewLogEntry.Kind,
-        audience: ReviewLogEntry.Audience,
-        text: String,
-        visibleKinds: Set<ReviewLogEntry.Kind>,
-        includeEmptyDiagnostic: Bool,
-        includeDeveloperAudience: Bool = false
-    ) -> Bool {
-        guard includeDeveloperAudience || audience == .product else {
-            return false
-        }
-        guard visibleKinds.contains(kind) else {
-            return false
-        }
-        if kind == .diagnostic {
-            return includeEmptyDiagnostic || text.isEmpty == false
-        }
-        return text.isEmpty == false
     }
 
     private nonisolated static func joinSectionsPreservingWhitespace(_ sections: [String]) -> String {

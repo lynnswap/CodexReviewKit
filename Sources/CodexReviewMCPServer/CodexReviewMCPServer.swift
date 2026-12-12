@@ -42,6 +42,7 @@ enum Request: Equatable, Sendable {
 
 package extension CodexReviewMCP.Tool {
 enum Response: Equatable, Sendable {
+    case reviewSnapshot(CodexReviewAPI.Job.Snapshot)
     case reviewRead(CodexReviewAPI.Read.Result)
     case reviewList(CodexReviewAPI.List.Result)
     case reviewCancel(CodexReviewAPI.Cancel.Outcome)
@@ -70,16 +71,11 @@ package final class CodexReviewMCPServer {
     package func handle(_ request: CodexReviewMCP.Tool.Request) async throws -> CodexReviewMCP.Tool.Response {
         switch request {
         case .reviewStart(let sessionID, let reviewRequest, let waitTimeout):
-            if let waitTimeout {
-                return .reviewRead(try await store.startReview(
-                    sessionID: sessionID,
-                    request: reviewRequest,
-                    waitTimeout: waitTimeout
-                ))
-            }
-            return .reviewRead(try await store.startReview(sessionID: sessionID, request: reviewRequest))
+            return .reviewSnapshot(try await store.startReview(
+                sessionID: sessionID, request: reviewRequest, waitTimeout: waitTimeout
+            ))
         case .reviewAwait(let sessionID, let jobID, let waitTimeout):
-            return .reviewRead(try await store.awaitReview(
+            return .reviewSnapshot(try await store.awaitReview(
                 sessionID: sessionID,
                 jobID: jobID,
                 timeout: waitTimeout

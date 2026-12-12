@@ -8,7 +8,7 @@ public final class ReviewMonitorUpdatePreview {
     public let store: CodexReviewStore
     private let backend: PreviewCodexReviewUpdateBackend
     private let installation = PreviewCodexUpdateGate()
-    private var reviews: [Task<CodexReviewAPI.Read.Result, any Error>] = []
+    private var reviews: [Task<CodexReviewAPI.Job.Snapshot, any Error>] = []
 
     public init() {
         let backend = PreviewCodexReviewUpdateBackend()

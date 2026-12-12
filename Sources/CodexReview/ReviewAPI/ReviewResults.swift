@@ -1,35 +1,13 @@
 import Foundation
 
 package extension CodexReviewAPI.Read {
-struct Result: Codable, Sendable, Hashable {
-    package var jobID: String
-    package var core: ReviewJobCore
-    package var elapsedSeconds: Int?
-    package var cancellable: Bool
-    package var logs: [ReviewLogEntry]
-    package var logsPage: CodexReviewAPI.Log.Page
-    package var rawLogText: String
-
-    package init(
-        jobID: String,
-        core: ReviewJobCore,
-        elapsedSeconds: Int? = nil,
-        cancellable: Bool,
-        logs: [ReviewLogEntry],
-        logsPage: CodexReviewAPI.Log.Page,
-        rawLogText: String
-    ) {
-        self.jobID = jobID
-        self.core = core
-        self.elapsedSeconds = elapsedSeconds
-        self.cancellable = cancellable
-        self.logs = logs
-        self.logsPage = logsPage
-        self.rawLogText = rawLogText
+    struct Result: Sendable, Equatable {
+        package let job: CodexReviewAPI.Job.Snapshot
+        package let logs: [ReviewLogEntry]
+        package let logsPage: CodexReviewAPI.Log.Page
+        package let rawLogText: String
     }
 }
-}
-
 
 package extension CodexReviewAPI.Log {
 struct PageRequest: Codable, Sendable, Hashable {
@@ -131,38 +109,21 @@ enum Filter: String, Codable, Sendable, Hashable {
 
 
 package extension CodexReviewAPI.Job {
-struct ListItem: Codable, Sendable, Hashable {
-    package var jobID: String
-    package var cwd: String
-    package var targetSummary: String
-    package var core: ReviewJobCore
-    package var elapsedSeconds: Int?
-    package var cancellable: Bool
-
-    package init(
-        jobID: String,
-        cwd: String,
-        targetSummary: String,
-        core: ReviewJobCore,
-        elapsedSeconds: Int?,
-        cancellable: Bool
-    ) {
-        self.jobID = jobID
-        self.cwd = cwd
-        self.targetSummary = targetSummary
-        self.core = core
-        self.elapsedSeconds = elapsedSeconds
-        self.cancellable = cancellable
+    struct Snapshot: Codable, Sendable, Hashable {
+        package let jobID: String
+        package let cwd: String
+        package let targetSummary: String
+        package let core: ReviewJobCore
+        package let elapsedSeconds: Int?
+        package let cancellable: Bool
     }
 }
-}
-
 
 package extension CodexReviewAPI.List {
 struct Result: Codable, Sendable, Hashable {
-    package var items: [CodexReviewAPI.Job.ListItem]
+    package var items: [CodexReviewAPI.Job.Snapshot]
 
-    package init(items: [CodexReviewAPI.Job.ListItem]) {
+    package init(items: [CodexReviewAPI.Job.Snapshot]) {
         self.items = items
     }
 }
@@ -190,7 +151,7 @@ struct Selector: Sendable, Hashable {
 
 package extension CodexReviewAPI.Job {
 enum SelectionError: Swift.Error, Sendable {
-    case ambiguous([CodexReviewAPI.Job.ListItem])
+    case ambiguous([CodexReviewAPI.Job.Snapshot])
 }
 }
 

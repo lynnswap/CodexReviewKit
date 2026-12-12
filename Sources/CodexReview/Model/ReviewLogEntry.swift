@@ -1,6 +1,26 @@
 import Foundation
 
 public struct ReviewLogEntry: Codable, Identifiable, Sendable, Hashable {
+    struct GroupKey: Hashable {
+        let kind: Kind
+        let audience: Audience
+        let groupID: String
+    }
+
+    var mergeKey: GroupKey? {
+        guard let groupID, !groupID.isEmpty, acceptsGroupDeltas else { return nil }
+        return GroupKey(kind: kind, audience: audience, groupID: groupID)
+    }
+
+    var acceptsGroupDeltas: Bool {
+        switch kind {
+        case .agentMessage, .command, .commandOutput, .plan, .reasoning, .reasoningSummary, .rawReasoning, .contextCompaction:
+            true
+        case .todoList, .toolCall, .diagnostic, .error, .progress, .event:
+            false
+        }
+    }
+
     package enum Audience: String, Codable, Sendable, Hashable {
         case product
         case developer

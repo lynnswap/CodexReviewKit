@@ -162,7 +162,7 @@ struct CodexReviewStoreHistoryTests {
         #expect(job.target == .baseBranch("main"))
         #expect(job.logEntries.count == 1)
         #expect(job.logEntries[0].timestamp == startedAt)
-        #expect(try store.readReview(jobID: job.id).elapsedSeconds == nil)
+        #expect(try store.readReview(jobID: job.id).job.elapsedSeconds == nil)
         #expect(store.listReviews(sessionID: "history:old-review").items.isEmpty)
         #expect(throws: CodexReviewAPI.Error.self) {
             try store.readReview(
@@ -464,7 +464,7 @@ struct CodexReviewStoreHistoryTests {
                 waitTimeout: .zero
             )
         }
-        var second: Task<CodexReviewAPI.Read.Result, any Error>?
+        var second: Task<CodexReviewAPI.Job.Snapshot, any Error>?
         let close: ReviewStoreSessionCloseReceipt
         do {
             try await historyEntered.wait(timeout: .seconds(2), operation: "first history start write")
@@ -553,12 +553,12 @@ struct CodexReviewStoreHistoryTests {
         )
         let start = Task { @MainActor in
             do {
-                return Result<CodexReviewAPI.Read.Result, any Error>.success(try await store.startReview(
+                return Result<CodexReviewAPI.Job.Snapshot, any Error>.success(try await store.startReview(
                     sessionID: "session-1",
                     request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
                 ))
             } catch {
-                return Result<CodexReviewAPI.Read.Result, any Error>.failure(error)
+                return Result<CodexReviewAPI.Job.Snapshot, any Error>.failure(error)
             }
         }
         let close: ReviewStoreSessionCloseReceipt
@@ -988,7 +988,7 @@ struct CodexReviewStoreHistoryTests {
         )
         let starting = Task { @MainActor in
             let request = CodexReviewAPI.Start.Request(cwd: "/tmp/project", target: .uncommittedChanges)
-            let result: CodexReviewAPI.Read.Result
+            let result: CodexReviewAPI.Job.Snapshot
             if hasWaitTimeout {
                 result = try await store.startReview(
                     sessionID: "session-1", request: request, waitTimeout: .seconds(30)
@@ -1290,7 +1290,7 @@ struct CodexReviewStoreHistoryTests {
             store.deferredHistoryRemovalIDs.contains(first.jobID)
         })
 
-        #expect(try store.readReview(jobID: first.jobID).core.reviewText == "First result")
+        #expect(try store.readReview(jobID: first.jobID).job.core.reviewText == "First result")
         #expect(store.job(id: first.jobID) != nil)
         #expect(await firstAwaitCompletion.isComplete())
 
@@ -1362,7 +1362,7 @@ struct CodexReviewStoreHistoryTests {
 
         #expect(store.reviewWorkerTasks[first.jobID] == nil)
         #expect(store.historyResultLeaseIDs[first.jobID] == [resultLease.id])
-        #expect(try store.readReview(jobID: first.jobID).core.reviewText == "First result")
+        #expect(try store.readReview(jobID: first.jobID).job.core.reviewText == "First result")
 
         store.releaseHistoryResultLease(resultLease)
         #expect(store.job(id: first.jobID) == nil)

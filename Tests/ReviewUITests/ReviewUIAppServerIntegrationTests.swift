@@ -961,7 +961,7 @@ private func withReviewUIAppServerCleanup<Value>(
     store: CodexReviewStore,
     backend: AppServerCodexReviewBackend,
     transport: FakeJSONRPCTransport,
-    reviewTask: Task<CodexReviewAPI.Read.Result, any Error>,
+    reviewTask: Task<CodexReviewAPI.Job.Snapshot, any Error>,
     operation: () async throws -> Value
 ) async throws -> Value {
     let value: Value
@@ -1000,7 +1000,7 @@ private func withReviewUIAppServerCleanup<Value>(
 private func finishReviewForCleanup(
     store: CodexReviewStore,
     transport: FakeJSONRPCTransport,
-    reviewTask: Task<CodexReviewAPI.Read.Result, any Error>
+    reviewTask: Task<CodexReviewAPI.Job.Snapshot, any Error>
 ) async throws {
     reviewTask.cancel()
     if let job = store.orderedJobs.first(where: { $0.isTerminal == false }),

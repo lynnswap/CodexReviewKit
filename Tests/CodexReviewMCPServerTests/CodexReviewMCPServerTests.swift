@@ -38,8 +38,8 @@ struct CodexReviewMCPServerTests {
         await backend.yield(.completedReview(summary: "Done", text: "review"))
         let resolved = try await response
 
-        guard case .reviewRead(let read) = resolved else {
-            Issue.record("Expected reviewRead response")
+        guard case .reviewSnapshot(let read) = resolved else {
+            Issue.record("Expected a review snapshot")
             return
         }
         #expect(read.jobID == "job-1")

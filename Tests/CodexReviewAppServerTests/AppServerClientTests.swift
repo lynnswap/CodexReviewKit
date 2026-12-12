@@ -8161,7 +8161,7 @@ struct AppServerClientTests {
             )))
         }
         #expect(cleanupStarted)
-        #expect(try store.readReview(jobID: "job-1").core.lifecycle.status == .failed)
+        #expect(try store.readReview(jobID: "job-1").job.core.lifecycle.status == .failed)
         let resultCompletion = CompletionProbe()
         let result = Task { @MainActor in
             let read = try await store.awaitReview(
@@ -8181,7 +8181,7 @@ struct AppServerClientTests {
         #expect(store.reviewWorkerTasks["job-1"] != nil)
         #expect(read.core.lifecycle.status == .failed)
         #expect(read.core.lifecycle.errorMessage == "primary review failed")
-        #expect(read.logs.allSatisfy { $0.audience == .product })
+        #expect(try store.readReview(jobID: read.jobID).logs.allSatisfy { $0.audience == .product })
 
         await cleanupGate.open()
         let cleanupFinished = await waitUntilOnMainActor {
@@ -8190,7 +8190,7 @@ struct AppServerClientTests {
         #expect(cleanupFinished)
 
         let allRead = try store.readReview(jobID: "job-1", logFilter: .all)
-        #expect(allRead.core == read.core)
+        #expect(allRead.job.core == read.core)
         let cleanupEntry = try #require(allRead.logs.first { $0.audience == .developer })
         #expect(cleanupEntry.kind == .diagnostic)
         #expect(cleanupEntry.text == "Review cleanup failed: cleanup failed")
