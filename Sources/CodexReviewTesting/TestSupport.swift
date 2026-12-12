@@ -223,7 +223,7 @@ package actor FakeCodexReviewBackend: CodexReviewBackend {
         case startLogin(CodexReviewBackendModel.Login.Request)
         case cancelLogin(CodexReviewBackendModel.Login.Challenge)
         case completeLogin(CodexReviewBackendModel.Login.Response)
-        case logout(CodexReviewBackendModel.Account.ID)
+        case logout
         case startReview(CodexReviewBackendModel.Review.Start)
         case interruptReview(CodexReviewBackendModel.Review.Run, CodexReviewBackendModel.CancellationReason)
         case interruptReviewAdmission(ReviewInterruptRequestAdmission, CodexReviewBackendModel.CancellationReason)
@@ -238,7 +238,7 @@ package actor FakeCodexReviewBackend: CodexReviewBackend {
     private var settingsUpdateGate: AsyncGate?
     private var settingsUpdateStartedGate = AsyncGate()
     private var settingsUpdateChecksCancellationAfterGate = false
-    private var auth: CodexReviewBackendModel.Auth.Snapshot
+    private var auth: CodexReviewBackendModel.Account.Snapshot?
     private var commands: [Command] = []
     private var startAdmissionIdentities: [ObjectIdentifier] = []
     private var scriptedRuns: [CodexReviewBackendModel.Review.Run] = []
@@ -279,7 +279,7 @@ package actor FakeCodexReviewBackend: CodexReviewBackend {
 
     package init(
         settings: CodexReviewSettings.Snapshot = .init(),
-        auth: CodexReviewBackendModel.Auth.Snapshot = .init(),
+        auth: CodexReviewBackendModel.Account.Snapshot? = nil,
         nextRun: CodexReviewBackendModel.Review.Run = .init(threadID: "thread-1", turnID: "turn-1", reviewThreadID: "review-thread-1")
     ) {
         self.settings = settings
@@ -562,7 +562,7 @@ package actor FakeCodexReviewBackend: CodexReviewBackend {
         return settings
     }
 
-    package func readAuth() async throws -> CodexReviewBackendModel.Auth.Snapshot {
+    package func readAuth() async throws -> CodexReviewBackendModel.Account.Snapshot? {
         commands.append(.readAuth)
         return auth
     }
@@ -576,16 +576,15 @@ package actor FakeCodexReviewBackend: CodexReviewBackend {
         commands.append(.cancelLogin(challenge))
     }
 
-    package func completeLogin(_ response: CodexReviewBackendModel.Login.Response) async throws -> CodexReviewBackendModel.Auth.Snapshot {
+    package func completeLogin(_ response: CodexReviewBackendModel.Login.Response) async throws -> CodexReviewBackendModel.Account.Snapshot? {
         commands.append(.completeLogin(response))
-        let account = CodexReviewBackendModel.Account.Snapshot(id: .init("account-1"), label: "Codex", isActive: true)
-        auth = .init(accounts: [account], activeAccountID: account.id)
+        auth = .chatGPT(email: "reviewer@example.com", planType: "pro")
         return auth
     }
 
-    package func logout(_ account: CodexReviewBackendModel.Account.ID) async throws -> CodexReviewBackendModel.Auth.Snapshot {
-        commands.append(.logout(account))
-        auth = .init()
+    package func logout() async throws -> CodexReviewBackendModel.Account.Snapshot? {
+        commands.append(.logout)
+        auth = nil
         return auth
     }
 
@@ -1242,7 +1241,7 @@ package final class TestingCodexReviewStoreBackend: CodexReviewStoreBackend {
         currentSettingsSnapshot = settings
         return PreparedRuntime(
             snapshot: .init(
-                authentication: try await reviewBackend.readAuth(),
+                account: try await reviewBackend.readAuth(),
                 settings: settings
             ),
             handle: handle
@@ -1287,19 +1286,7 @@ package final class TestingCodexReviewStoreBackend: CodexReviewStoreBackend {
     package func refreshAuth(auth: CodexReviewAuthModel) async {
         do {
             let snapshot = try await reviewBackend.readAuth()
-            let accounts = snapshot.accounts.compactMap { account -> CodexAccount? in
-                let label = account.label.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard label.isEmpty == false else {
-                    return nil
-                }
-                return CodexAccount(email: label)
-            }
-            auth.applyPersistedAccountStates(
-                accounts.map(savedAccountPayload(from:)),
-                activeAccountKey: snapshot.activeAccountID?.rawValue
-            )
-            auth.selectPersistedAccount(snapshot.activeAccountID?.rawValue)
-            auth.updatePhase(auth.selectedAccount == nil ? .signedOut : .signedOut)
+            auth.applyRuntimeAccount(snapshot)
         } catch {
             auth.updatePhase(.failed(message: error.localizedDescription))
         }
@@ -1367,8 +1354,8 @@ package final class TestingCodexReviewStoreBackend: CodexReviewStoreBackend {
     }
 
     package func signOutActiveAccount(auth: CodexReviewAuthModel) async throws {
-        if let account = auth.selectedAccount {
-            _ = try await reviewBackend.logout(.init(account.accountKey))
+        if auth.selectedAccount != nil {
+            _ = try await reviewBackend.logout()
         }
         auth.updatePhase(.signedOut)
         auth.selectPersistedAccount(nil)

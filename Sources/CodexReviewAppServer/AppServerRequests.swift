@@ -921,7 +921,7 @@ struct Params: Codable, Equatable, Sendable {
 
 package extension AppServerAPI.Account.Read {
 struct Response: Codable, Equatable, Sendable {
-    package var account: AppServerAPI.Account.Snapshot?
+    package var account: CodexReviewBackendModel.Account.Snapshot?
     package var requiresOpenAIAuth: Bool
 
     enum CodingKeys: String, CodingKey {
@@ -929,9 +929,49 @@ struct Response: Codable, Equatable, Sendable {
         case requiresOpenAIAuth = "requiresOpenaiAuth"
     }
 
-    package init(account: AppServerAPI.Account.Snapshot? = nil, requiresOpenAIAuth: Bool = false) {
+    package init(account: CodexReviewBackendModel.Account.Snapshot? = nil, requiresOpenAIAuth: Bool = false) {
         self.account = account
         self.requiresOpenAIAuth = requiresOpenAIAuth
+    }
+
+    private enum AccountKeys: String, CodingKey {
+        case type, email, planType
+    }
+
+    package init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requiresOpenAIAuth = try container.decode(Bool.self, forKey: .requiresOpenAIAuth)
+        guard container.contains(.account), try !container.decodeNil(forKey: .account) else {
+            account = nil
+            return
+        }
+        let fields = try container.nestedContainer(keyedBy: AccountKeys.self, forKey: .account)
+        switch try fields.decode(CodexReviewBackendModel.Account.Kind.self, forKey: .type) {
+        case .apiKey:
+            account = .apiKey
+        case .amazonBedrock:
+            account = .amazonBedrock
+        case .chatGPT:
+            let email = try fields.decode(String.self, forKey: .email)
+            guard !CodexAccount.normalizedEmail(email).isEmpty else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .email, in: fields, debugDescription: "ChatGPT account email must not be empty."
+                )
+            }
+            account = .chatGPT(email: email, planType: try fields.decode(String.self, forKey: .planType))
+        }
+    }
+
+    package func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(requiresOpenAIAuth, forKey: .requiresOpenAIAuth)
+        guard let account else { return }
+        var fields = container.nestedContainer(keyedBy: AccountKeys.self, forKey: .account)
+        try fields.encode(account.kind, forKey: .type)
+        if case .chatGPT(let email, let planType) = account {
+            try fields.encode(email, forKey: .email)
+            try fields.encode(planType, forKey: .planType)
+        }
     }
 }
 }
@@ -1067,139 +1107,6 @@ package extension AppServerAPI.Account.RateLimits.Response {
     }
 }
 
-
-package extension AppServerAPI.Account {
-struct Snapshot: Codable, Equatable, Sendable {
-    package var id: CodexReviewBackendModel.Account.ID
-    package var kind: CodexReviewBackendModel.Account.Kind
-    package var label: String
-    package var planType: String?
-    package var capabilities: CodexReviewBackendModel.Account.Capabilities
-
-    package init(email: String, planType: String) {
-        self.init(
-            kind: .chatGPT,
-            id: .init(CodexAccount.normalizedEmail(email)),
-            label: email,
-            planType: planType,
-            capabilities: .supportsCodexRateLimits
-        )
-    }
-
-    fileprivate init(
-        kind: CodexReviewBackendModel.Account.Kind,
-        id: CodexReviewBackendModel.Account.ID,
-        label: String,
-        planType: String?,
-        capabilities: CodexReviewBackendModel.Account.Capabilities
-    ) {
-        self.id = id
-        self.kind = kind
-        self.label = label
-        self.planType = planType
-        self.capabilities = capabilities
-    }
-
-    package init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: AppServerAccountCodingKeys.self)
-        let kind = try container.decode(CodexReviewBackendModel.Account.Kind.self, forKey: .type)
-        let descriptor = AppServerAccountKindDescriptor.descriptor(for: kind)
-        self = try descriptor.decode(container)
-    }
-
-    package func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: AppServerAccountCodingKeys.self)
-        try container.encode(kind, forKey: .type)
-        let descriptor = AppServerAccountKindDescriptor.descriptor(for: kind)
-        try descriptor.encodeFields(self, &container)
-    }
-}
-}
-
-
-private enum AppServerAccountCodingKeys: String, CodingKey {
-    case type
-    case email
-    case planType
-}
-
-private struct AppServerAccountKindDescriptor {
-    var decode: (KeyedDecodingContainer<AppServerAccountCodingKeys>) throws -> AppServerAPI.Account.Snapshot
-    var encodeFields: (AppServerAPI.Account.Snapshot, inout KeyedEncodingContainer<AppServerAccountCodingKeys>) throws -> Void
-
-    static func descriptor(for kind: CodexReviewBackendModel.Account.Kind) -> Self {
-        switch kind {
-        case .apiKey:
-            fixed(
-                kind: .apiKey,
-                id: "api-key",
-                label: "API Key",
-                capabilities: .noCodexRateLimits
-            )
-        case .chatGPT:
-            .init(
-                decode: { container in
-                    let email = try container.decode(String.self, forKey: .email)
-                    let normalizedEmail = CodexAccount.normalizedEmail(email)
-                    guard normalizedEmail.isEmpty == false else {
-                        throw DecodingError.dataCorruptedError(
-                            forKey: .email,
-                            in: container,
-                            debugDescription: "ChatGPT account email must not be empty."
-                        )
-                    }
-                    return AppServerAPI.Account.Snapshot(
-                        kind: .chatGPT,
-                        id: .init(normalizedEmail),
-                        label: email,
-                        planType: try container.decode(String.self, forKey: .planType),
-                        capabilities: .supportsCodexRateLimits
-                    )
-                },
-                encodeFields: { account, container in
-                    guard let planType = account.planType else {
-                        throw EncodingError.invalidValue(
-                            account,
-                            .init(
-                                codingPath: container.codingPath + [AppServerAccountCodingKeys.planType],
-                                debugDescription: "ChatGPT account planType must not be nil."
-                            )
-                        )
-                    }
-                    try container.encode(account.label, forKey: .email)
-                    try container.encode(planType, forKey: .planType)
-                }
-            )
-        case .amazonBedrock:
-            fixed(
-                kind: .amazonBedrock,
-                id: "amazon-bedrock",
-                label: "Amazon Bedrock",
-                capabilities: .noCodexRateLimits
-            )
-        }
-    }
-
-    private static func fixed(
-        kind: CodexReviewBackendModel.Account.Kind,
-        id: String,
-        label: String,
-        capabilities: CodexReviewBackendModel.Account.Capabilities
-    ) -> Self {
-        .init(
-            decode: { _ in
-                AppServerAPI.Account.Snapshot(
-                    kind: kind,
-                    id: .init(id),
-                    label: label,
-                    planType: nil,
-                    capabilities: capabilities
-                )
-            },
-            encodeFields: { _, _ in }
-        )
-    }
-}
 
 package extension AppServerAPI.Account.Login {
 enum Params: Encodable, Sendable {

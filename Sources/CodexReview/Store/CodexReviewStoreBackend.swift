@@ -103,7 +103,7 @@ extension CodexReviewStoreBackend {
         handle _: any RuntimeLifecycleHandle,
         auth: CodexReviewAuthModel
     ) throws {
-        applyRuntimeAuthenticationSnapshot(snapshot.authentication, to: auth)
+        auth.applyRuntimeAccount(snapshot.account)
     }
 
     package func waitForRuntimePublication(

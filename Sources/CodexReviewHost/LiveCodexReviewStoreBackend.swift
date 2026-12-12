@@ -1027,7 +1027,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                 backend: runtime.backend,
                 authNotificationStream: authNotificationStream,
                 snapshot: .init(
-                    authentication: authentication,
+                    account: authentication,
                     settings: settings
                 )
             )
@@ -1054,12 +1054,8 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         else {
             throw CancellationError()
         }
-        applyRuntimeAuthenticationSnapshot(snapshot.authentication, to: auth)
-        if let activeAccountID = snapshot.authentication.activeAccountID?.rawValue,
-           let account = auth.persistedAccounts.first(where: {
-               $0.accountKey == CodexAccount.normalizedEmail(activeAccountID)
-           })
-        {
+        auth.applyRuntimeAccount(snapshot.account)
+        if let account = auth.selectedAccount {
             try? CodexReviewAccountRegistry.saveAccounts(
                 auth.persistedAccounts,
                 activeAccountKey: account.accountKey,
@@ -1414,7 +1410,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         let removedActiveAccount = auth.selectedAccount?.accountKey == accountKey
             || auth.persistedActiveAccountKey == accountKey
         if removedActiveAccount, let appServerBackend {
-            _ = try? await appServerBackend.logout(.init(accountKey))
+            _ = try? await appServerBackend.logout()
         }
         let remaining = auth.persistedAccounts.filter { $0.accountKey != accountKey }
         let activeAccountKey = auth.persistedActiveAccountKey == accountKey
@@ -1481,7 +1477,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             await attachedStore?.closeActiveReviewSessions(reason: .system(message: "Signed out."))
         }
         if let appServerBackend {
-            _ = try await appServerBackend.logout(.init(account.accountKey))
+            _ = try await appServerBackend.logout()
         }
         let remaining = auth.persistedAccounts.filter { $0.accountKey != account.accountKey }
         try CodexReviewAccountRegistry.saveAccounts(
@@ -1899,7 +1895,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             logger.error("API key login request failed; reconciling account state")
         }
 
-        let snapshot: CodexReviewBackendModel.Auth.Snapshot
+        let snapshot: CodexReviewBackendModel.Account.Snapshot?
         do {
             snapshot = try await backend.readAuth()
         } catch {
@@ -1917,7 +1913,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             )
             return
         }
-        guard Self.isAPIKeyAuthentication(snapshot) else {
+        guard snapshot == .apiKey else {
             await finishAPIKeyAuthenticationFailure(
                 operation: operation,
                 scope: scope,
@@ -1990,17 +1986,6 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             activation: operation.activation
         )
         await removeActiveAuthenticationOperation(operation)
-    }
-
-    private static func isAPIKeyAuthentication(
-        _ snapshot: CodexReviewBackendModel.Auth.Snapshot
-    ) -> Bool {
-        guard let activeAccountID = snapshot.activeAccountID else {
-            return false
-        }
-        return snapshot.accounts.contains {
-            $0.id == activeAccountID && $0.kind == .apiKey
-        }
     }
 
     private static func loginStartOutcomeMayBeUnknown(_ error: any Error) -> Bool {
@@ -2534,7 +2519,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
 
     @discardableResult
     private func applyAuthSnapshot(
-        _ snapshot: CodexReviewBackendModel.Auth.Snapshot,
+        _ snapshot: CodexReviewBackendModel.Account.Snapshot?,
         to auth: CodexReviewAuthModel,
         activation: LoginActivation = .activateAuthenticatedAccount,
         authSourceCodexHomeURL: URL? = nil,
@@ -3253,7 +3238,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
     }
 
     private func commitAuthenticationSnapshot(
-        _ snapshot: CodexReviewBackendModel.Auth.Snapshot,
+        _ snapshot: CodexReviewBackendModel.Account.Snapshot?,
         operation: LiveAuthenticationOperation,
         scope: LiveAuthenticationOperation.ResourceScope,
         expectedRuntimeHandle: LiveRuntimeLifecycleHandle? = nil,
@@ -3753,14 +3738,11 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         using backend: AppServerCodexReviewBackend
     ) async throws {
         let snapshot = try await backend.readAuth()
-        guard let activeAccountID = snapshot.activeAccountID?.rawValue.nilIfEmpty else {
+        guard let snapshot else {
             throw CodexReviewAPI.Error.io("Saved authentication is missing for \(account.maskedEmail). Sign in again.")
         }
-        let actualAccountKey = CodexAccount.normalizedEmail(activeAccountID)
-        guard actualAccountKey == account.accountKey else {
-            let actualEmail = snapshot.accounts.first(where: { $0.id.rawValue == activeAccountID })?.label
-                ?? activeAccountID
-            let maskedActualEmail = self.maskedReviewAccountEmail(actualEmail)
+        guard snapshot.id == account.accountKey else {
+            let maskedActualEmail = self.maskedReviewAccountEmail(snapshot.label)
             throw CodexReviewAPI.Error.io("Saved authentication is for \(maskedActualEmail), not \(account.maskedEmail). Sign in again.")
         }
     }
@@ -4023,15 +4005,12 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
     }
 
     private static func prepareActiveAccount(
-        from snapshot: CodexReviewBackendModel.Auth.Snapshot,
+        from snapshot: CodexReviewBackendModel.Account.Snapshot?,
         persistedAccounts: [CodexAccount]
     ) -> PreparedAuthenticationAccount? {
-        guard let activeAccountID = snapshot.activeAccountID,
-              let accountSnapshot = snapshot.accounts.first(where: {
-                  $0.id == activeAccountID
-              }),
+        guard let snapshot,
               let account = preparedCodexAccount(
-                  from: accountSnapshot,
+                  from: snapshot,
                   preservingRateLimitStateFrom: persistedAccounts
               )
         else {

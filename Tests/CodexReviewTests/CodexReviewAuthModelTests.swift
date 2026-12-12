@@ -25,16 +25,12 @@ struct CodexReviewAuthModelTests {
         )
 
         let preparedAccount = try #require(preparedCodexAccount(
-            from: .init(
-                id: .init("review@example.com"),
-                label: "Updated Label",
-                planType: "pro"
-            ),
+            from: .chatGPT(email: "Review@example.com", planType: "pro"),
             preservingRateLimitStateFrom: [persistedAccount]
         ))
 
         #expect(preparedAccount !== persistedAccount)
-        #expect(preparedAccount.email == "Updated Label")
+        #expect(preparedAccount.email == "Review@example.com")
         #expect(preparedAccount.planType == "pro")
         #expect(preparedAccount.rateLimits.first?.usedPercent == 40)
         #expect(preparedAccount.lastRateLimitFetchAt == fetchedAt)
