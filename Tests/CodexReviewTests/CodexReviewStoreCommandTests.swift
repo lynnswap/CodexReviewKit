@@ -137,8 +137,8 @@ struct CodexReviewStoreCommandTests {
             waitTimeout: .zero
         )
         await store.closeSession("first")
-        #expect(try store.readReview(jobID: first.jobID).core.lifecycle.status == .cancelled)
-        #expect(try store.readReview(jobID: second.jobID).core.lifecycle.status == .queued)
+        #expect(try store.readReview(jobID: first.jobID).job.core.lifecycle.status == .cancelled)
+        #expect(try store.readReview(jobID: second.jobID).job.core.lifecycle.status == .queued)
         await store.closeSession("second")
         #expect(store.queuedReviewStarts.isEmpty)
         #expect(await backend.recordedCommands().isEmpty)
@@ -437,14 +437,14 @@ struct CodexReviewStoreCommandTests {
 
             #expect(read.core.run.turnID == "turn-1")
             #expect(read.core.output.lastAgentMessage == "hello world")
-            #expect(read.rawLogText.isEmpty)
+            #expect(try store.readReview(jobID: read.jobID).rawLogText.isEmpty)
             #expect(try store.readReview(jobID: "job-1").logs.map(\.text) == [
                 "hello world",
                 " with space",
                 "hello world",
             ])
             #expect(try #require(store.job(id: "job-1")).reviewOutputText == "hello world\n\n with space\n\nhello world")
-            #expect(try store.readReview(jobID: "job-1").core.run.model == nil)
+            #expect(try store.readReview(jobID: "job-1").job.core.run.model == nil)
         }
     }
 
@@ -538,7 +538,6 @@ struct CodexReviewStoreCommandTests {
             #expect(job.cappedLogBytes <= 256 * 1024)
             #expect(job.logText.contains(delta))
             #expect(job.logText.hasSuffix("Review completed."))
-            #expect(job.lastLogMutation == .reload)
         }
     }
 
@@ -935,7 +934,7 @@ struct CodexReviewStoreCommandTests {
             try #require(await StoreSnapshotProbe(store: store).waitUntilJobStatus(.running, jobID: "job-1") != nil)
             clock.current = Date(timeIntervalSince1970: 13)
 
-            #expect(try store.readReview(jobID: "job-1").elapsedSeconds == 12)
+            #expect(try store.readReview(jobID: "job-1").job.elapsedSeconds == 12)
 
             await backend.yield(.completedReview(summary: "Succeeded.", text: "review text"))
             _ = try await result
@@ -995,7 +994,7 @@ struct CodexReviewStoreCommandTests {
             _ = try await result
 
             #expect(cancel.cancelled)
-            #expect(try store.readReview(jobID: "job-1").core.lifecycle.status == .cancelled)
+            #expect(try store.readReview(jobID: "job-1").job.core.lifecycle.status == .cancelled)
             let commands = await backend.recordedCommands()
             #expect(commands.contains { if case .interruptReviewAdmission(_, let reason) = $0 { reason.message == "Stop" } else { false } })
         }
@@ -1155,7 +1154,7 @@ struct CodexReviewStoreCommandTests {
             }
             store.reviewWorkerTasks["job-1"]?.cancel()
             #expect(await active.admission.activeTerminalResolution() == nil)
-            #expect(try store.readReview(jobID: "job-1").core.lifecycle.status == .running)
+            #expect(try store.readReview(jobID: "job-1").job.core.lifecycle.status == .running)
 
             switch expectedTerminal {
             case .canonical(.completed):
@@ -1178,7 +1177,7 @@ struct CodexReviewStoreCommandTests {
             case .canonical(.failed): .failed
             case .canonical(.interrupted), .connection, .stream: .cancelled
             }
-            #expect(try store.readReview(jobID: "job-1").core.lifecycle.status == expectedStatus)
+            #expect(try store.readReview(jobID: "job-1").job.core.lifecycle.status == expectedStatus)
             await cleanupGate.open()
 
             let cancel = try await cancellation.value
@@ -1361,7 +1360,7 @@ struct CodexReviewStoreCommandTests {
             await backend.yield(.cancelled("Stop first"), for: firstRun)
             _ = try await cancellation
 
-            let stillRunning = try store.readReview(jobID: second.jobID)
+            let stillRunning = try store.readReview(jobID: second.jobID).job
             #expect(stillRunning.core.lifecycle.status == .running)
             #expect(stillRunning.core.lifecycle.terminal == nil)
             #expect(stillRunning.core.lifecycle.cancellation == nil)
@@ -1430,7 +1429,6 @@ struct CodexReviewStoreCommandTests {
             #expect(job.logEntries.count == logCountBeforeCancellation)
             #expect(job.cappedLogBytes <= 256 * 1024)
             #expect(job.logText.hasSuffix(delta))
-            #expect(job.lastLogMutation == .reload)
         }
     }
 
@@ -1520,7 +1518,7 @@ struct CodexReviewStoreCommandTests {
                 operation: "model-capacity backoff"
             )
 
-            let waiting = try store.readReview(jobID: "job-1")
+            let waiting = try store.readReview(jobID: "job-1").job
             #expect(waiting.core.lifecycle.status == .running)
             #expect(waiting.core.lifecycle.endedAt == nil)
             #expect(waiting.core.output.summary.contains("Retrying in"))
@@ -1813,7 +1811,7 @@ struct CodexReviewStoreCommandTests {
                 await sleepDurations.values == [.seconds(15)]
             })
 
-            #expect(try store.readReview(jobID: "job-1").core.lifecycle.status == .running)
+            #expect(try store.readReview(jobID: "job-1").job.core.lifecycle.status == .running)
             networkMonitor.yield(.satisfied())
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
@@ -1870,7 +1868,7 @@ struct CodexReviewStoreCommandTests {
             try #require(terminalWasRecorded)
             try await backend.waitForPrepareReviewRecovery(timeout: .seconds(2))
 
-            let running = try store.readReview(jobID: "job-1")
+            let running = try store.readReview(jobID: "job-1").job
             #expect(running.core.lifecycle.status == .running)
             #expect(running.core.output.summary == "Network unavailable; waiting to reconnect.")
             #expect(await backend.recordedCommands().filter {
@@ -2268,7 +2266,7 @@ struct CodexReviewStoreCommandTests {
                 guard let read = try? store.readReview(jobID: "job-1") else {
                     return false
                 }
-                return read.core.run.turnID == "turn-2"
+                return read.job.core.run.turnID == "turn-2"
             })
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
 
@@ -2629,7 +2627,7 @@ struct CodexReviewStoreCommandTests {
             let cleanedUp = await waitUntil {
                 store.reviewWorkerTasks["job-1"] == nil && store.reviewAttemptOwnerships["job-1"] == nil
             }
-            let read = try store.readReview(jobID: "job-1")
+            let read = try store.readReview(jobID: "job-1").job
 
             #expect(cancel.cancelled)
             #expect(cleanedUp)
@@ -2852,7 +2850,7 @@ struct CodexReviewStoreCommandTests {
             let locallyCancelledJobIDs = store.cancelActiveReviewsLocallyForRuntimeStop(
                 reason: .system(message: "Review runtime stopped.")
             )
-            let cancelled = try store.readReview(jobID: "job-1")
+            let cancelled = try store.readReview(jobID: "job-1").job
 
             #expect(locallyCancelledJobIDs == ["job-1"])
             #expect(cancelled.core.lifecycle.status == .cancelled)
@@ -2899,14 +2897,14 @@ struct CodexReviewStoreCommandTests {
                 await store.stop()
             }
             try await backend.waitForInterruptReview(timeout: .seconds(2))
-            let inFlight = try store.readReview(jobID: "job-1")
+            let inFlight = try store.readReview(jobID: "job-1").job
 
             #expect(inFlight.core.lifecycle.status == .running)
             await interruptGate.open()
             await backend.yield(.cancelled("Review runtime stopped."), for: run)
             await stopTask.value
 
-            let stopped = try store.readReview(jobID: "job-1")
+            let stopped = try store.readReview(jobID: "job-1").job
             let commands = await backend.recordedCommands()
             #expect(commands.contains { isTypedInterruptCommand($0, run: run, message: "Review runtime stopped.") })
             #expect(stopped.core.lifecycle.status == .cancelled)
@@ -3072,16 +3070,16 @@ struct CodexReviewStoreCommandTests {
             store.storeWorkRegistryStatus == .closing
         })
 
-        #expect(try store.readReview(jobID: first.jobID).core.lifecycle.cancellation == closeReason)
-        #expect(try store.readReview(jobID: second.jobID).core.lifecycle.cancellation == closeReason)
+        #expect(try store.readReview(jobID: first.jobID).job.core.lifecycle.cancellation == closeReason)
+        #expect(try store.readReview(jobID: second.jobID).job.core.lifecycle.cancellation == closeReason)
         await interruptGate.open()
         await backend.yield(.cancelled(closeReason.message), for: firstRun)
         await backend.yield(.cancelled(closeReason.message), for: secondRun)
         _ = try await cancellation.value
         #expect(await close.value == .success)
 
-        #expect(try store.readReview(jobID: first.jobID).core.lifecycle.status == .cancelled)
-        #expect(try store.readReview(jobID: second.jobID).core.lifecycle.status == .cancelled)
+        #expect(try store.readReview(jobID: first.jobID).job.core.lifecycle.status == .cancelled)
+        #expect(try store.readReview(jobID: second.jobID).job.core.lifecycle.status == .cancelled)
         #expect(store.reviewWorkerTasks[first.jobID] == nil)
         #expect(store.reviewWorkerTasks[second.jobID] == nil)
         #expect(store.storeWorkRegistry.activeOrdinals.isEmpty)
@@ -3426,7 +3424,7 @@ struct CodexReviewStoreCommandTests {
             try #require(await waitUntil(timeout: .seconds(2)) {
                 await active.admission.activeTerminalResolution() != nil
             })
-            #expect(try store.readReview(jobID: "job-1").core.lifecycle.status == .running)
+            #expect(try store.readReview(jobID: "job-1").job.core.lifecycle.status == .running)
 
             async let cancel = store.performCancelReview(
                 jobID: "job-1", cancellation: .mcpClient(message: "Stop"),
@@ -3468,7 +3466,7 @@ struct CodexReviewStoreCommandTests {
 
             #expect(read.core.lifecycle.status == .failed)
             #expect(read.core.lifecycle.errorMessage == "Resume failed")
-            #expect(read.logs.contains { $0.kind == .error && $0.text == "Resume failed" })
+            #expect(try store.readReview(jobID: read.jobID).logs.contains { $0.kind == .error && $0.text == "Resume failed" })
         }
     }
 
@@ -3517,7 +3515,7 @@ struct CodexReviewStoreCommandTests {
             await backend.yield(.cancelled("Stop"))
             let cancel = try await cancellation
             _ = try await review.value
-            let read = try store.readReview(jobID: "job-1", logFilter: .all)
+            let read = try store.readReview(jobID: "job-1", logFilter: .all).job
             let commandLogs = try #require(store.job(id: "job-1"))
                 .logEntries
                 .filter { $0.kind == .command && $0.groupID == "cmd-1" }
@@ -3563,7 +3561,7 @@ struct CodexReviewStoreCommandTests {
                     cancellation: .mcpClient(message: "Stop")
                 )
             }
-            #expect(try store.readReview(jobID: "job-1").cancellable)
+            #expect(try store.readReview(jobID: "job-1").job.cancellable)
 
             await backend.yield(.completedReview(summary: "Succeeded.", text: "review text"))
             _ = try await result
@@ -3868,7 +3866,7 @@ struct CodexReviewStoreCommandTests {
             await #expect(throws: ReviewInterruptRequestFailure.self) {
                 try await review.value
             }
-            let running = try store.readReview(jobID: "job-1")
+            let running = try store.readReview(jobID: "job-1").job
 
             #expect(running.core.lifecycle.status == .running)
             #expect(running.core.lifecycle.cancellation == nil)
@@ -3970,7 +3968,7 @@ struct CodexReviewStoreCommandTests {
                     cancellation: .mcpClient(message: "Stop")
                 )
             }
-            let readAfterFailure = try store.readReview(jobID: "job-1")
+            let readAfterFailure = try store.readReview(jobID: "job-1").job
 
             #expect(readAfterFailure.cancellable)
             #expect(readAfterFailure.core.lifecycle.cancellation == nil)

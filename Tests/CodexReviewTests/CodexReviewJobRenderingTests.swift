@@ -169,7 +169,7 @@ struct CodexReviewJobRenderingTests {
         """)
     }
 
-    @Test func tailAppendPublishesIncrementalLogMutation() {
+    @Test func tailAppendExtendsTheRenderedGroup() {
         let job = CodexReviewJob.makeForTesting(
             id: "job-tail-append-mutation",
             cwd: "/tmp/workspace",
@@ -181,15 +181,12 @@ struct CodexReviewJobRenderingTests {
             ]
         )
 
-        let initialRevision = job.logRevision
         job.appendLogEntry(.init(kind: .agentMessage, groupID: "msg-1", text: " append"))
 
-        #expect(job.logRevision == initialRevision + 1)
-        #expect(job.lastLogMutation == .append)
         #expect(job.logText == "Initial append")
     }
 
-    @Test func groupedReplacementPublishesReloadLogMutation() {
+    @Test func groupedReplacementUpdatesRenderedText() {
         let job = CodexReviewJob.makeForTesting(
             id: "job-grouped-replacement-mutation",
             cwd: "/tmp/workspace",
@@ -201,7 +198,6 @@ struct CodexReviewJobRenderingTests {
             ]
         )
 
-        let initialRevision = job.logRevision
         job.appendLogEntry(.init(
             kind: .plan,
             groupID: "plan-1",
@@ -209,8 +205,6 @@ struct CodexReviewJobRenderingTests {
             text: "- updated"
         ))
 
-        #expect(job.logRevision == initialRevision + 1)
-        #expect(job.lastLogMutation == .reload)
         #expect(job.logEntries.count == 2)
         #expect(job.logText == "- updated")
     }
@@ -229,11 +223,8 @@ struct CodexReviewJobRenderingTests {
             ]
         )
 
-        let initialRevision = job.logRevision
         job.appendLogEntry(.init(kind: .rawReasoning, groupID: "reasoning-1", text: delta))
 
-        #expect(job.logRevision == initialRevision + 1)
-        #expect(job.lastLogMutation == .append)
         #expect(job.logEntries.count == 2)
         #expect(job.logText.hasSuffix(delta))
         #expect(job.cappedLogBytes > 256 * 1024)
@@ -255,13 +246,12 @@ struct CodexReviewJobRenderingTests {
 
         job.appendLogEntry(.init(kind: .rawReasoning, groupID: "reasoning-1", text: delta))
 
-        #expect(job.lastLogMutation == .reload)
         #expect(job.logText.hasSuffix(delta))
         #expect(job.logEntries.last?.text == delta)
         #expect(job.cappedLogBytes <= 256 * 1024)
     }
 
-    @Test func explicitReviewLogLimitApplicationPublishesReloadMutation() {
+    @Test func explicitReviewLogLimitKeepsTheNewestText() {
         let initialText = String(repeating: "a", count: 250 * 1024)
         let delta = String(repeating: "b", count: 20 * 1024)
         let job = CodexReviewJob.makeForTesting(
@@ -275,11 +265,8 @@ struct CodexReviewJobRenderingTests {
             ]
         )
         job.appendLogEntry(.init(kind: .rawReasoning, groupID: "reasoning-1", text: delta))
-        let appendRevision = job.logRevision
 
         #expect(job.applyReviewLogLimit())
-        #expect(job.logRevision == appendRevision + 1)
-        #expect(job.lastLogMutation == .reload)
         #expect(job.logText.hasSuffix(delta))
         #expect(job.cappedLogBytes <= 256 * 1024)
     }

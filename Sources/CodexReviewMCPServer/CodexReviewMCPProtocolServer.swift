@@ -54,7 +54,7 @@ package func makeMCPProtocolServer(
                 boundedReviewWaitDuration: boundedReviewWaitDuration
             )
             let response = try await adapter.handle(request)
-            return try toolResult(tool: tool, response: response)
+            return try toolResult(response)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -294,19 +294,19 @@ private func sessionID(
     defaultSessionID ?? arguments["sessionID"]?.stringValue ?? fallback
 }
 
-private func toolResult(tool: CodexReviewMCP.Tool.Name, response: CodexReviewMCP.Tool.Response) throws -> CallTool.Result {
+private func toolResult(_ response: CodexReviewMCP.Tool.Response) throws -> CallTool.Result {
     let value: Value
     let text: String
     let isError: Bool
     switch response {
+    case .reviewSnapshot(let job):
+        value = job.structuredContentForStartOrAwait()
+        text = job.textContentForStartOrAwait()
+        isError = job.core.lifecycle.status == .failed
     case .reviewRead(let result):
-        value = tool == .reviewRead
-            ? result.structuredContentForRead()
-            : result.structuredContentForStartOrAwait()
-        text = tool == .reviewRead
-            ? result.textContentForRead()
-            : result.textContentForStartOrAwait()
-        isError = result.core.lifecycle.status == .failed
+        value = result.structuredContent()
+        text = result.textContent()
+        isError = result.job.core.lifecycle.status == .failed
     case .reviewList(let result):
         value = result.structuredContent()
         text = "Listed \(result.items.count) review job(s)."
@@ -541,7 +541,7 @@ private func requiredString(
     return value
 }
 
-private extension CodexReviewAPI.Read.Result {
+private extension CodexReviewAPI.Job.Snapshot {
     func textContent() -> String {
         let review = core.reviewText
         return review.allSatisfy(\.isWhitespace) ? core.lifecycle.status.rawValue : review
@@ -552,24 +552,37 @@ private extension CodexReviewAPI.Read.Result {
             return textContent()
         }
 
-        var status = "Review \(core.lifecycle.status.rawValue)"
-        if let elapsedSeconds {
-            status += " for \(elapsedSeconds)s"
-        }
-        return "\(status). jobId: \(jobID). Call `review_await` with this jobId to continue waiting."
+        return "\(progressText). jobId: \(jobID). Call `review_await` with this jobId to continue waiting."
     }
 
-    func textContentForRead() -> String {
-        if core.lifecycle.status.isTerminal {
-            return textContent()
-        }
-
-        var parts: [String] = []
+    var progressText: String {
         var status = "Review \(core.lifecycle.status.rawValue)"
         if let elapsedSeconds {
             status += " for \(elapsedSeconds)s"
         }
-        parts.append(status + ".")
+        return status
+    }
+
+    func structuredContentForStartOrAwait() -> Value {
+        var object = fields
+        if !core.isTerminal {
+            object["nextAction"] = .object([
+                "tool": .string(CodexReviewMCP.Tool.Name.reviewAwait.rawValue),
+                "jobId": .string(jobID),
+            ])
+        }
+        return .object(object)
+    }
+
+    var fields: [String: Value] {
+        core.fields(jobID: jobID, elapsedSeconds: elapsedSeconds, cancellable: cancellable)
+    }
+}
+
+private extension CodexReviewAPI.Read.Result {
+    func textContent() -> String {
+        if job.core.isTerminal { return job.textContent() }
+        var parts = [job.progressText + "."]
         parts.append("Returned logs \(logsPage.rangeDescription) of \(logsPage.total).")
         if let latest = logs.last(where: { $0.text.nilIfEmpty != nil }) {
             parts.append("Latest: \(Self.truncatedLatestText(latest.text))")
@@ -591,35 +604,11 @@ private extension CodexReviewAPI.Read.Result {
         return String(normalized[..<index]) + "..."
     }
 
-    func structuredContentForStartOrAwait() -> Value {
-        structuredContent(includeDetails: false, includeNextAction: core.lifecycle.status.isTerminal == false)
-    }
-
-    func structuredContentForRead() -> Value {
-        structuredContent(includeDetails: true, includeNextAction: false)
-    }
-
-    func structuredContent(includeDetails: Bool, includeNextAction: Bool) -> Value {
-        var object: [String: Value] = [
-            "jobId": .string(jobID),
-            "run": core.run.structuredContent(),
-            "lifecycle": core.lifecycle.structuredContent(
-                elapsedSeconds: elapsedSeconds,
-                cancellable: cancellable
-            ),
-            "output": core.output.structuredContent(review: core.reviewText),
-        ]
-        if includeDetails {
-            object["logs"] = .array(logs.map { $0.structuredContent() })
-            object["logsPage"] = logsPage.structuredContent()
-            object["rawLogText"] = .string(rawLogText)
-        }
-        if includeNextAction {
-            object["nextAction"] = .object([
-                "tool": .string(CodexReviewMCP.Tool.Name.reviewAwait.rawValue),
-                "jobId": .string(jobID),
-            ])
-        }
+    func structuredContent() -> Value {
+        var object = job.fields
+        object["logs"] = .array(logs.map { $0.structuredContent() })
+        object["logsPage"] = logsPage.structuredContent()
+        object["rawLogText"] = .string(rawLogText)
         return .object(object)
     }
 }
@@ -646,26 +635,26 @@ private extension CodexReviewAPI.Log.Page {
     }
 }
 
-private extension CodexReviewAPI.Job.ListItem {
-    func structuredContent() -> Value {
-        .object([
+private extension ReviewJobCore {
+    func fields(jobID: String, elapsedSeconds: Int?, cancellable: Bool) -> [String: Value] {
+        [
             "jobId": .string(jobID),
-            "cwd": .string(cwd),
-            "targetSummary": .string(targetSummary),
-            "run": core.run.structuredContent(),
-            "lifecycle": core.lifecycle.structuredContent(
-                elapsedSeconds: elapsedSeconds,
-                cancellable: cancellable
-            ),
-            "output": core.output.structuredContent(review: core.reviewText),
-        ])
+            "run": run.structuredContent(),
+            "lifecycle": lifecycle.structuredContent(elapsedSeconds: elapsedSeconds, cancellable: cancellable),
+            "output": output.structuredContent(review: reviewText),
+        ]
     }
 }
 
 private extension CodexReviewAPI.List.Result {
     func structuredContent() -> Value {
         .object([
-            "items": .array(items.map { $0.structuredContent() }),
+            "items": .array(items.map { item in
+                var fields = item.fields
+                fields["cwd"] = .string(item.cwd)
+                fields["targetSummary"] = .string(item.targetSummary)
+                return .object(fields)
+            }),
         ])
     }
 }
@@ -680,16 +669,9 @@ private extension CodexReviewAPI.Cancel.Outcome {
     }
 
     func structuredContent() -> Value {
-        .object([
-            "jobId": .string(jobID),
-            "cancelled": .bool(cancelled),
-            "run": core.run.structuredContent(),
-            "lifecycle": core.lifecycle.structuredContent(
-                elapsedSeconds: nil,
-                cancellable: false
-            ),
-            "output": core.output.structuredContent(review: core.reviewText),
-        ])
+        var fields = core.fields(jobID: jobID, elapsedSeconds: nil, cancellable: false)
+        fields["cancelled"] = .bool(cancelled)
+        return .object(fields)
     }
 }
 

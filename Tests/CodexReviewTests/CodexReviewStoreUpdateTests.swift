@@ -44,7 +44,7 @@ struct CodexReviewStoreUpdateTests {
         #expect(try await first.value.core.lifecycle.status == .succeeded)
         await installing.wait()
         #expect(queuedReturned == false)
-        #expect(try store.readReview(sessionID: "client", jobID: queuedID).core.lifecycle.status == .queued)
+        #expect(try store.readReview(sessionID: "client", jobID: queuedID).job.core.lifecycle.status == .queued)
         #expect(mcp.stopCallCount == 0)
         let duplicate = Task {
             try await store.updateCodex(when: .immediately) { installations += 100 }
@@ -102,7 +102,7 @@ struct CodexReviewStoreUpdateTests {
             Issue.record("Expected restart failure")
         } catch { #expect(error.localizedDescription.contains("restart failed")) }
         let id = try #require(queuedID)
-        #expect(try store.readReview(sessionID: "client", jobID: id).core.lifecycle.status == .queued)
+        #expect(try store.readReview(sessionID: "client", jobID: id).job.core.lifecycle.status == .queued)
         #expect(mcp.stopCallCount == 0)
         await store.restart()
         #expect(store.serverState == .running)
@@ -341,7 +341,7 @@ struct CodexReviewStoreUpdateTests {
         let mcp = FailingUpdateMCPServer(failActivation: failActivation)
         let backend = TestingCodexReviewStoreBackend(reviewBackend: FakeCodexReviewBackend(), mcpServerLifecycle: mcp)
         let store = CodexReviewStore.makeTestingStore(backend: backend)
-        var requestTask: Task<CodexReviewAPI.Read.Result, any Error>?
+        var requestTask: Task<CodexReviewAPI.Job.Snapshot, any Error>?
         do {
             try await store.updateCodex(when: .immediately) {
                 requestTask = Task { try await store.startReview(sessionID: "owner", request: request("queued")) }

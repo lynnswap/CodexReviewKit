@@ -24,28 +24,9 @@ extension CodexReviewStore {
     @discardableResult
     package func startReview(
         sessionID: String,
-        request: CodexReviewAPI.Start.Request
-    ) async throws -> CodexReviewAPI.Read.Result {
-        await loadReviewHistoryIfNeeded()
-        try requireReviewHistoryAvailable()
-        return try await performThrowingRegisteredStoreWork(
-            kind: .reviewMutation("start")
-        ) { @MainActor store, workAdmission in
-            try await store.performStartReview(
-                sessionID: sessionID,
-                request: request,
-                waitTimeout: nil,
-                workAdmission: workAdmission
-            )
-        }
-    }
-
-    @discardableResult
-    package func startReview(
-        sessionID: String,
         request: CodexReviewAPI.Start.Request,
-        waitTimeout: Duration
-    ) async throws -> CodexReviewAPI.Read.Result {
+        waitTimeout: Duration? = nil
+    ) async throws -> CodexReviewAPI.Job.Snapshot {
         await loadReviewHistoryIfNeeded()
         try requireReviewHistoryAvailable()
         return try await performThrowingRegisteredStoreWork(
@@ -65,7 +46,7 @@ extension CodexReviewStore {
         request: CodexReviewAPI.Start.Request,
         waitTimeout: Duration?,
         workAdmission: ReviewStoreWorkRegistry.Admission
-    ) async throws -> CodexReviewAPI.Read.Result {
+    ) async throws -> CodexReviewAPI.Job.Snapshot {
         let accepted = try await beginReview(
             sessionID: sessionID,
             request: request,
@@ -76,8 +57,8 @@ extension CodexReviewStore {
         defer {
             releaseHistoryResultLease(historyResultLease)
         }
-        guard let waitTimeout else {
-            _ = try await awaitReview(sessionID: sessionID, jobID: jobID)
+        await waitForReviewTerminal(jobID: jobID, timeout: waitTimeout)
+        if waitTimeout == nil {
             if Task.isCancelled, storeWorkRegistry.accepts(workAdmission) {
                 _ = try await performCancelReview(
                     jobID: jobID,
@@ -88,36 +69,24 @@ extension CodexReviewStore {
             if Task.isCancelled {
                 await reviewWorkerTasks[jobID]?.value
             }
-            return try readReview(sessionID: sessionID, jobID: jobID)
-        }
-        _ = try await awaitReview(
-            sessionID: sessionID,
-            jobID: jobID,
-            timeout: waitTimeout
-        )
-        if storeWorkRegistry.accepts(workAdmission) == false {
+        } else if !storeWorkRegistry.accepts(workAdmission) {
             await accepted.start.waitUntilFinished()
         }
-        return try readReview(sessionID: sessionID, jobID: jobID)
+        return try snapshot(of: job(jobID: jobID, sessionID: sessionID))
     }
 
     package func awaitReview(
         sessionID: String?,
         jobID: String,
         timeout: Duration? = nil
-    ) async throws -> CodexReviewAPI.Read.Result {
-        let job = try job(jobID: jobID)
-        if let sessionID, job.belongs(toLiveSession: sessionID) == false {
-            throw CodexReviewAPI.Error.jobNotFound("Job \(jobID) was not found.")
-        }
+    ) async throws -> CodexReviewAPI.Job.Snapshot {
+        _ = try job(jobID: jobID, sessionID: sessionID)
         let historyResultLease = acquireHistoryResultLease(jobID: jobID)
         defer {
             releaseHistoryResultLease(historyResultLease)
         }
-        if isReviewResultReady(jobID: jobID) == false {
-            await waitForReviewTerminal(jobID: jobID, timeout: timeout)
-        }
-        return try readReview(sessionID: sessionID, jobID: jobID)
+        await waitForReviewTerminal(jobID: jobID, timeout: timeout)
+        return try snapshot(of: job(jobID: jobID, sessionID: sessionID))
     }
 
     @discardableResult
@@ -878,31 +847,17 @@ extension CodexReviewStore {
     }
 
     package func readReview(
+        sessionID: String? = nil,
         jobID: String,
         logFilter: CodexReviewAPI.Log.Filter = .defaultSetting,
         logPage: CodexReviewAPI.Log.PageRequest = .default
     ) throws -> CodexReviewAPI.Read.Result {
-        try readReview(sessionID: nil, jobID: jobID, logFilter: logFilter, logPage: logPage)
-    }
-
-    package func readReview(
-        sessionID: String?,
-        jobID: String,
-        logFilter: CodexReviewAPI.Log.Filter = .defaultSetting,
-        logPage: CodexReviewAPI.Log.PageRequest = .default
-    ) throws -> CodexReviewAPI.Read.Result {
-        let job = try job(jobID: jobID)
-        if let sessionID, job.belongs(toLiveSession: sessionID) == false {
-            throw CodexReviewAPI.Error.jobNotFound("Job \(jobID) was not found.")
-        }
+        let job = try job(jobID: jobID, sessionID: sessionID)
         let pageRequest = try logPage.validated()
         let filteredLogs = projectedLogsForReviewRead(job.logEntries).filter(logFilter.includes)
         let page = pageRequest.page(total: filteredLogs.count)
         return CodexReviewAPI.Read.Result(
-            jobID: job.id,
-            core: job.core,
-            elapsedSeconds: elapsedSeconds(for: job),
-            cancellable: job.isTerminal == false && job.cancellationRequested == false,
+            job: snapshot(of: job),
             logs: Array(filteredLogs[page.offset..<page.offset + page.returned]),
             logsPage: page,
             rawLogText: job.rawLogText
@@ -910,66 +865,27 @@ extension CodexReviewStore {
     }
 
     package func listReviews(
+        sessionID: String? = nil,
         cwd: String? = nil,
         statuses: [ReviewJobState]? = nil,
         limit: Int? = nil
     ) -> CodexReviewAPI.List.Result {
-        let filtered = filteredJobs(cwd: cwd, statuses: statuses)
+        let matches = filteredJobs(sessionID: sessionID, cwd: cwd, statuses: statuses)
         let clampedLimit = min(max(limit ?? 20, 1), 100)
-        return CodexReviewAPI.List.Result(items: Array(filtered.prefix(clampedLimit)).map(makeListItem))
+        return .init(items: matches.prefix(clampedLimit).map(snapshot(of:)))
     }
 
-    package func listReviews(
-        sessionID: String?,
-        cwd: String? = nil,
-        statuses: [ReviewJobState]? = nil,
-        limit: Int? = nil
-    ) -> CodexReviewAPI.List.Result {
-        let statusSet = statuses.map(Set.init)
-        let filtered = orderedJobs.filter { job in
-            if let sessionID, job.belongs(toLiveSession: sessionID) == false {
-                return false
-            }
-            if let cwd, job.cwd != cwd {
-                return false
-            }
-            if let statusSet, statusSet.contains(job.core.lifecycle.status) == false {
-                return false
-            }
-            return true
-        }
-        let clampedLimit = min(max(limit ?? 20, 1), 100)
-        return CodexReviewAPI.List.Result(items: Array(filtered.prefix(clampedLimit)).map(makeListItem))
-    }
-
-    package func resolveJob(selector: CodexReviewAPI.Job.Selector) throws -> CodexReviewJob {
-        try resolveJob(sessionID: nil, selector: selector)
-    }
-
-    package func resolveJob(sessionID: String?, selector: CodexReviewAPI.Job.Selector) throws -> CodexReviewJob {
-        let statusSet = selector.statuses.map(Set.init)
-        let matches = orderedJobs.filter { job in
-            if let sessionID, job.belongs(toLiveSession: sessionID) == false {
-                return false
-            }
-            if let cwd = selector.cwd, job.cwd != cwd {
-                return false
-            }
-            if let statusSet, statusSet.contains(job.core.lifecycle.status) == false {
-                return false
-            }
-            if let jobID = selector.jobID, jobID != job.id {
-                return false
-            }
-            return true
-        }
+    package func resolveJob(sessionID: String? = nil, selector: CodexReviewAPI.Job.Selector) throws -> CodexReviewJob {
+        let matches = filteredJobs(
+            sessionID: sessionID, cwd: selector.cwd, statuses: selector.statuses, jobID: selector.jobID
+        )
         if let job = matches.first, matches.count == 1 {
             return job
         }
         if matches.isEmpty {
             throw CodexReviewAPI.Error.jobNotFound("No review job matched the selector.")
         }
-        throw CodexReviewAPI.Job.SelectionError.ambiguous(matches.map(makeListItem))
+        throw CodexReviewAPI.Job.SelectionError.ambiguous(matches.map(snapshot(of:)))
     }
 
     package func cancelReview(
@@ -1306,16 +1222,20 @@ extension CodexReviewStore {
         }
     }
 
-    private func job(jobID: String) throws -> CodexReviewJob {
-        guard let job = job(id: jobID) else {
+    private func job(jobID: String, sessionID: String? = nil) throws -> CodexReviewJob {
+        guard let job = job(id: jobID), sessionID.map({ job.belongs(toLiveSession: $0) }) ?? true else {
             throw CodexReviewAPI.Error.jobNotFound("Job \(jobID) was not found.")
         }
         return job
     }
 
-    private func filteredJobs(cwd: String?, statuses: [ReviewJobState]?) -> [CodexReviewJob] {
+    private func filteredJobs(
+        sessionID: String?, cwd: String?, statuses: [ReviewJobState]?, jobID: String? = nil
+    ) -> [CodexReviewJob] {
         let statusSet = statuses.map(Set.init)
         return orderedJobs.filter { job in
+            if let sessionID, !job.belongs(toLiveSession: sessionID) { return false }
+            if let jobID, job.id != jobID { return false }
             if let cwd, job.cwd != cwd {
                 return false
             }
@@ -1326,8 +1246,8 @@ extension CodexReviewStore {
         }
     }
 
-    private func makeListItem(_ job: CodexReviewJob) -> CodexReviewAPI.Job.ListItem {
-        CodexReviewAPI.Job.ListItem(
+    private func snapshot(of job: CodexReviewJob) -> CodexReviewAPI.Job.Snapshot {
+        CodexReviewAPI.Job.Snapshot(
             jobID: job.id,
             cwd: job.cwd,
             targetSummary: job.targetSummary,
@@ -1385,7 +1305,6 @@ extension CodexReviewStore {
         job.finish(terminal, at: endedAt)
         job.core.output.summary = displayMessage
         job.appendLogEntry(.init(kind: .error, text: displayMessage, timestamp: endedAt))
-        job.applyReviewLogLimit()
         beginHistoryTerminalCommitIfNeeded(for: job)
         writeDiagnosticsIfNeeded()
         resumeReviewWaiters(for: job.id)
@@ -2131,9 +2050,10 @@ extension CodexReviewStore {
                     kind: .agentMessage, text: finalResult.text,
                     metadata: .init(sourceType: "canonicalReviewResult"), timestamp: endedAt
                 ))
+            } else {
+                job.applyReviewLogLimit()
             }
         }
-        job.applyReviewLogLimit()
         beginHistoryTerminalCommitIfNeeded(for: job)
         writeDiagnosticsIfNeeded()
         resumeReviewWaiters(for: job.id)
@@ -2234,28 +2154,18 @@ package func latestCleanupCancellationRequest(_ captured: ReviewCancellationRequ
     return current
 }
 
-private struct ReviewReadLogGroupKey: Hashable {
-    var kind: ReviewLogEntry.Kind
-    var audience: ReviewLogEntry.Audience
-    var groupID: String
-}
-
 private func projectedLogsForReviewRead(_ entries: [ReviewLogEntry]) -> [ReviewLogEntry] {
     var projected: [ReviewLogEntry] = []
-    var indexByGroup: [ReviewReadLogGroupKey: Int] = [:]
+    var indexByGroup: [ReviewLogEntry.GroupKey: Int] = [:]
 
     for entry in entries {
-        guard let key = reviewReadLogGroupKey(for: entry) else {
+        guard let groupID = entry.groupID?.nilIfEmpty, entry.replacesGroup || entry.acceptsGroupDeltas else {
             projected.append(entry)
             continue
         }
 
+        let key = ReviewLogEntry.GroupKey(kind: entry.kind, audience: entry.audience, groupID: groupID)
         if let index = indexByGroup[key] {
-            guard entry.replacesGroup || shouldAppendReviewReadLogDelta(for: entry.kind) else {
-                projected.append(entry)
-                continue
-            }
-
             let existing = projected[index]
             let text = entry.replacesGroup ? entry.text : existing.text + entry.text
             let metadata = entry.replacesGroup ? entry.metadata : entry.metadata ?? existing.metadata
@@ -2272,9 +2182,7 @@ private func projectedLogsForReviewRead(_ entries: [ReviewLogEntry]) -> [ReviewL
             continue
         }
 
-        if entry.replacesGroup || shouldAppendReviewReadLogDelta(for: entry.kind) {
-            indexByGroup[key] = projected.count
-        }
+        indexByGroup[key] = projected.count
         projected.append(ReviewLogEntry(
             id: entry.id,
             kind: entry.kind,
@@ -2288,39 +2196,6 @@ private func projectedLogsForReviewRead(_ entries: [ReviewLogEntry]) -> [ReviewL
     }
 
     return projected
-}
-
-private func reviewReadLogGroupKey(for entry: ReviewLogEntry) -> ReviewReadLogGroupKey? {
-    guard let groupID = entry.groupID?.nilIfEmpty else {
-        return nil
-    }
-
-    return ReviewReadLogGroupKey(
-        kind: entry.kind,
-        audience: entry.audience,
-        groupID: groupID
-    )
-}
-
-private func shouldAppendReviewReadLogDelta(for kind: ReviewLogEntry.Kind) -> Bool {
-    switch kind {
-    case .agentMessage,
-         .command,
-         .commandOutput,
-         .plan,
-         .reasoning,
-         .reasoningSummary,
-         .rawReasoning,
-         .contextCompaction:
-        return true
-    case .todoList,
-         .toolCall,
-         .diagnostic,
-         .error,
-         .progress,
-         .event:
-        return false
-    }
 }
 
 private extension CodexReviewJob {

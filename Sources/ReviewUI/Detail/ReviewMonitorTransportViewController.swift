@@ -169,7 +169,6 @@ final class ReviewMonitorTransportViewController: NSViewController {
         boundJob = selectedJob
 
         selectedJobObservation = withPortableContinuousObservation { [weak self] event in
-            _ = selectedJob.logRevision
             _ = selectedJob.core.lifecycle.terminal
             _ = selectedJob.core.output.summary
             guard let self,

@@ -134,7 +134,7 @@ struct ReviewTerminalContractTests {
         await backend.yield(.completed(summary: "Succeeded.", result: final))
 
         let result = try await started
-        let visibleAgentRows = result.logs.filter { $0.kind == .agentMessage }
+        let visibleAgentRows = try store.readReview(jobID: result.jobID).logs.filter { $0.kind == .agentMessage }
         #expect(visibleAgentRows.map(\.groupID) == ["non-final", "review-result"])
         #expect(visibleAgentRows.map(\.text) == ["Complete non-final message", "No findings."])
         #expect(visibleAgentRows.contains { $0.groupID == "assistant-final" } == false)
@@ -152,7 +152,7 @@ struct ReviewTerminalContractTests {
         await backend.yield(.completed(summary: "Succeeded.", result: final))
 
         let result = try await started
-        let visibleFinalRows = result.logs.filter { $0.kind == .agentMessage }
+        let visibleFinalRows = try store.readReview(jobID: result.jobID).logs.filter { $0.kind == .agentMessage }
         #expect(visibleFinalRows.count == 1)
         #expect(visibleFinalRows.first?.groupID == "assistant-final")
         #expect(visibleFinalRows.first?.text == "No findings.")
@@ -236,7 +236,7 @@ struct ReviewTerminalContractTests {
             sessionID: "session-1",
             cancellation: cancellation
         )
-        let result = try store.readReview(sessionID: "session-1", jobID: running.jobID)
+        let result = try store.readReview(sessionID: "session-1", jobID: running.jobID).job
 
         #expect(result.core.lifecycle.status == .cancelled)
         #expect(result.core.lifecycle.terminal == .interrupted(.requested(cancellation)))

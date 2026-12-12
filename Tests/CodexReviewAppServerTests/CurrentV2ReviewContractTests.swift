@@ -2449,11 +2449,12 @@ struct CurrentV2ReviewRoutingIntegrationTests {
         }
         let result = try await started
 
-        let visibleAgentRows = result.logs.filter { $0.kind == .agentMessage }
+        let logs = try store.readReview(jobID: result.jobID).logs
+        let visibleAgentRows = logs.filter { $0.kind == .agentMessage }
         #expect(visibleAgentRows.map(\.groupID) == ["non-final", "review-result"])
         #expect(visibleAgentRows.map(\.text) == ["Non-final message", "Canonical review"])
         #expect(visibleAgentRows.contains { $0.groupID == "final" } == false)
-        #expect(result.logs.contains { $0.kind == .error } == false)
+        #expect(logs.contains { $0.kind == .error } == false)
         #expect(result.core.lifecycle.status == .succeeded)
         #expect(result.core.lifecycle.terminal == .completed)
         #expect(result.core.output.lastAgentMessage == "Canonical review")
