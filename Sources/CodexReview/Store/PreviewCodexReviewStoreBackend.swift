@@ -35,32 +35,8 @@ package class PreviewCodexReviewStoreBackend: CodexReviewStoreBackend {
         currentSettingsSnapshot
     }
 
-    package func updateSettingsModel(
-        _ model: String?,
-        reasoningEffort: CodexReviewSettings.ReasoningEffort?,
-        persistReasoningEffort: Bool,
-        serviceTier: CodexReviewSettings.ServiceTier?,
-        persistServiceTier: Bool
-    ) async throws {
-        currentSettingsSnapshot.model = model
-        if persistReasoningEffort {
-            currentSettingsSnapshot.reasoningEffort = reasoningEffort
-        }
-        if persistServiceTier {
-            currentSettingsSnapshot.serviceTier = serviceTier
-        }
-    }
-
-    package func updateSettingsReasoningEffort(
-        _ reasoningEffort: CodexReviewSettings.ReasoningEffort?
-    ) async throws {
-        currentSettingsSnapshot.reasoningEffort = reasoningEffort
-    }
-
-    package func updateSettingsServiceTier(
-        _ serviceTier: CodexReviewSettings.ServiceTier?
-    ) async throws {
-        currentSettingsSnapshot.serviceTier = serviceTier
+    package func updateSettings(_ edits: [CodexReviewSettings.Edit]) async throws {
+        currentSettingsSnapshot.apply(edits)
     }
 
     package func refreshAuth(auth: CodexReviewAuthModel) async {

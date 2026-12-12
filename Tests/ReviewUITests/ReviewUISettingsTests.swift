@@ -275,7 +275,7 @@ struct ReviewUISettingsTests {
         await modelUpdateTask.value
 
         try await waitForCondition {
-            backend.modelUpdateCalls.map(\.model) == ["gpt-5.4-mini", "gpt-5.4"]
+            backend.modelUpdateCalls == ["gpt-5.4-mini", "gpt-5.4"]
         }
 
         #expect(store.settings.selectedModel == "gpt-5.4")
@@ -373,9 +373,7 @@ struct ReviewUISettingsTests {
         await store.clearSettingsModelOverride()
 
         try await waitForCondition {
-            backend.modelUpdateCalls == [
-                .init(model: nil, reasoningEffort: .low, serviceTier: nil)
-            ]
+            backend.modelUpdateCalls == [nil] && backend.currentSettingsSnapshot.reasoningEffort == .low
         }
 
         #expect(store.settings.selectedModel == nil)

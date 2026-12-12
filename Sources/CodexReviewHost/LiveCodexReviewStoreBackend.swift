@@ -1019,7 +1019,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         do {
             let authNotificationStream = await runtime.client.notificationStream()
             let authentication = try await runtime.backend.readAuth()
-            let settings = try await Self.monitorSettings(from: runtime.backend.readSettings())
+            let settings = try await runtime.backend.readSettings()
             let handle = LiveRuntimeLifecycleHandle(
                 owner: self,
                 generation: generation,
@@ -1270,61 +1270,15 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         guard activeRuntimeHandle != nil, let appServerBackend else {
             return settingsSnapshot
         }
-        settingsSnapshot = try await Self.monitorSettings(from: appServerBackend.readSettings())
+        settingsSnapshot = try await appServerBackend.readSettings()
         return settingsSnapshot
     }
 
-    func updateSettingsModel(
-        _ model: String?,
-        reasoningEffort: CodexReviewSettings.ReasoningEffort?,
-        persistReasoningEffort: Bool,
-        serviceTier: CodexReviewSettings.ServiceTier?,
-        persistServiceTier: Bool
-    ) async throws {
+    func updateSettings(_ edits: [CodexReviewSettings.Edit]) async throws {
         guard activeRuntimeHandle != nil, let appServerBackend else {
             return
         }
-        var change = CodexReviewBackendModel.Settings.Change(
-            model: model,
-            updatesModel: true
-        )
-        if persistReasoningEffort {
-            change.reasoningEffort = reasoningEffort?.rawValue
-            change.updatesReasoningEffort = true
-        }
-        if persistServiceTier {
-            change.serviceTier = serviceTier?.rawValue
-            change.updatesServiceTier = true
-        }
-        settingsSnapshot = try await Self.monitorSettings(from: appServerBackend.applySettings(change))
-    }
-
-    func updateSettingsReasoningEffort(
-        _ reasoningEffort: CodexReviewSettings.ReasoningEffort?
-    ) async throws {
-        guard activeRuntimeHandle != nil, let appServerBackend else {
-            return
-        }
-        settingsSnapshot = try await Self.monitorSettings(
-            from: appServerBackend.applySettings(.init(
-                reasoningEffort: reasoningEffort?.rawValue,
-                updatesReasoningEffort: true
-            ))
-        )
-    }
-
-    func updateSettingsServiceTier(
-        _ serviceTier: CodexReviewSettings.ServiceTier?
-    ) async throws {
-        guard activeRuntimeHandle != nil, let appServerBackend else {
-            return
-        }
-        settingsSnapshot = try await Self.monitorSettings(
-            from: appServerBackend.applySettings(.init(
-                serviceTier: serviceTier?.rawValue,
-                updatesServiceTier: true
-            ))
-        )
+        settingsSnapshot = try await appServerBackend.applySettings(edits)
     }
 
     func refreshAuth(auth: CodexReviewAuthModel) async {
@@ -4066,18 +4020,6 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         default:
             return String(characters.prefix(2)) + "..." + String(characters.suffix(2))
         }
-    }
-
-    private static func monitorSettings(
-        from snapshot: CodexReviewBackendModel.Settings.Snapshot
-    ) -> CodexReviewSettings.Snapshot {
-        .init(
-            model: snapshot.model,
-            fallbackModel: snapshot.fallbackModel,
-            reasoningEffort: snapshot.reasoningEffort.flatMap(CodexReviewSettings.ReasoningEffort.init(rawValue:)),
-            serviceTier: snapshot.serviceTier.flatMap(CodexReviewSettings.ServiceTier.init(rawValue:)),
-            models: snapshot.models
-        )
     }
 
     private static func prepareActiveAccount(

@@ -357,7 +357,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         )
     }
 
-    package func readSettings() async throws -> CodexReviewBackendModel.Settings.Snapshot {
+    package func readSettings() async throws -> CodexReviewSettings.Snapshot {
         _ = try await client.initialize()
         let response = try await client.send(AppServerAPI.Config.Read.Request())
         var models = try await readModelCatalog()
@@ -383,18 +383,17 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         return .init(
             model: response.config.reviewModel?.nilIfEmpty,
             fallbackModel: response.config.model?.nilIfEmpty ?? models.first(where: \.isDefault)?.model,
-            reasoningEffort: response.config.modelReasoningEffort,
-            serviceTier: response.config.serviceTier,
+            reasoningEffort: response.config.modelReasoningEffort.flatMap(CodexReviewSettings.ReasoningEffort.init(rawValue:)),
+            serviceTier: response.config.serviceTier.map(CodexReviewSettings.ServiceTier.init(rawValue:)),
             models: models
         )
     }
 
-    package func applySettings(_ change: CodexReviewBackendModel.Settings.Change) async throws -> CodexReviewBackendModel.Settings.Snapshot {
+    package func applySettings(_ edits: [CodexReviewSettings.Edit]) async throws -> CodexReviewSettings.Snapshot {
         _ = try await client.initialize()
-        let edits = Self.configEdits(from: change)
         if edits.isEmpty == false {
             let _: AppServerAPI.Config.BatchWrite.Response = try await client.send(AppServerAPI.Config.BatchWrite.Request(
-                params: .init(edits: edits)
+                params: .init(edits: edits.map(AppServerAPI.Config.Edit.init))
             ))
         }
         return try await readSettings()
@@ -3307,28 +3306,16 @@ private extension ReviewAttemptTerminal {
     }
 }
 
-private extension AppServerCodexReviewBackend {
-    static func configEdits(from change: CodexReviewBackendModel.Settings.Change) -> [AppServerAPI.Config.Edit] {
-        var edits: [AppServerAPI.Config.Edit] = []
-        if change.updatesModel {
-            edits.append(.init(
-                keyPath: "review_model",
-                value: change.model.map(AppServerAPI.Config.Value.string) ?? .null
-            ))
+private extension AppServerAPI.Config.Edit {
+    init(_ edit: CodexReviewSettings.Edit) {
+        switch edit {
+        case .model(let model):
+            self.init(keyPath: "review_model", value: model.map(AppServerAPI.Config.Value.string) ?? .null)
+        case .reasoningEffort(let effort):
+            self.init(keyPath: "model_reasoning_effort", value: effort.map { .string($0.rawValue) } ?? .null)
+        case .serviceTier(let tier):
+            self.init(keyPath: "service_tier", value: tier.map { .string($0.isFast ? "fast" : $0.rawValue) } ?? .null)
         }
-        if change.updatesReasoningEffort {
-            edits.append(.init(
-                keyPath: "model_reasoning_effort",
-                value: change.reasoningEffort.map(AppServerAPI.Config.Value.string) ?? .null
-            ))
-        }
-        if change.updatesServiceTier {
-            edits.append(.init(
-                keyPath: "service_tier",
-                value: change.serviceTier.map { .string($0 == "priority" ? "fast" : $0) } ?? .null
-            ))
-        }
-        return edits
     }
 }
 

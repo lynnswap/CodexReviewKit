@@ -1,8 +1,8 @@
 import Foundation
 
 package protocol CodexReviewBackend: Sendable {
-    func readSettings() async throws -> CodexReviewBackendModel.Settings.Snapshot
-    func applySettings(_ change: CodexReviewBackendModel.Settings.Change) async throws -> CodexReviewBackendModel.Settings.Snapshot
+    func readSettings() async throws -> CodexReviewSettings.Snapshot
+    func applySettings(_ edits: [CodexReviewSettings.Edit]) async throws -> CodexReviewSettings.Snapshot
 
     func readAuth() async throws -> CodexReviewBackendModel.Auth.Snapshot
     func startLogin(_ request: CodexReviewBackendModel.Login.Request) async throws -> CodexReviewBackendModel.Login.Challenge

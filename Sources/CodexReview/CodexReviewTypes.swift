@@ -1,65 +1,11 @@
 import Foundation
 
 package enum CodexReviewBackendModel {
-    package enum Settings {}
     package enum Account {}
     package enum Auth {}
     package enum Login {}
     package enum Review {}
 }
-
-package extension CodexReviewBackendModel.Settings {
-struct Snapshot: Codable, Equatable, Sendable {
-    package var model: String?
-    package var fallbackModel: String?
-    package var reasoningEffort: String?
-    package var serviceTier: String?
-    package var models: [CodexReviewSettings.ModelCatalogItem]
-
-    package init(
-        model: String? = nil,
-        fallbackModel: String? = nil,
-        reasoningEffort: String? = nil,
-        serviceTier: String? = nil,
-        models: [CodexReviewSettings.ModelCatalogItem] = []
-    ) {
-        self.model = model
-        self.fallbackModel = fallbackModel
-        self.reasoningEffort = reasoningEffort
-        self.serviceTier = serviceTier
-        self.models = models
-    }
-}
-}
-
-
-package extension CodexReviewBackendModel.Settings {
-struct Change: Codable, Equatable, Sendable {
-    package var model: String?
-    package var reasoningEffort: String?
-    package var serviceTier: String?
-    package var updatesModel: Bool
-    package var updatesReasoningEffort: Bool
-    package var updatesServiceTier: Bool
-
-    package init(
-        model: String? = nil,
-        reasoningEffort: String? = nil,
-        serviceTier: String? = nil,
-        updatesModel: Bool? = nil,
-        updatesReasoningEffort: Bool? = nil,
-        updatesServiceTier: Bool? = nil
-    ) {
-        self.model = model
-        self.reasoningEffort = reasoningEffort
-        self.serviceTier = serviceTier
-        self.updatesModel = updatesModel ?? (model != nil)
-        self.updatesReasoningEffort = updatesReasoningEffort ?? (reasoningEffort != nil)
-        self.updatesServiceTier = updatesServiceTier ?? (serviceTier != nil)
-    }
-}
-}
-
 
 package extension CodexReviewBackendModel.Account {
 struct ID: Codable, Hashable, Sendable {
