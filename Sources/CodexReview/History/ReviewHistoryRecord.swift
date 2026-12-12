@@ -236,7 +236,7 @@ package struct RestoredReviewRecord: Sendable, Hashable {
                 threadID: terminal.threadID,
                 model: terminal.model ?? started.model
             ),
-            lifecycle: terminal.lifecycle(startedAt: started.startedAt),
+            lifecycle: .init(terminal: terminal.terminal, startedAt: started.startedAt, endedAt: terminal.endedAt),
             output: terminal.output
         )
         return CodexReviewJob(
@@ -270,46 +270,6 @@ private extension PersistedParsedReviewResult.Finding {
 }
 
 private extension TerminalReviewRecord {
-    func lifecycle(startedAt: Date?) -> ReviewJobCore.Lifecycle {
-        let status: ReviewJobState
-        let cancellation: ReviewCancellation?
-        let errorMessage: String?
-        switch terminal {
-        case .completed:
-            status = .succeeded
-            cancellation = nil
-            errorMessage = nil
-        case .interrupted(.requested(let requested)):
-            status = .cancelled
-            cancellation = requested
-            errorMessage = requested.message.nilIfEmpty
-        case .interrupted(.server(let message)):
-            status = .failed
-            cancellation = nil
-            errorMessage = message?.nilIfEmpty
-        case .interrupted(.transport(let message)):
-            status = .failed
-            cancellation = nil
-            errorMessage = message.nilIfEmpty
-        case .interrupted(.previousProcessExit):
-            status = .failed
-            cancellation = nil
-            errorMessage = "The previous review process exited before completion."
-        case .failed(let message):
-            status = .failed
-            cancellation = nil
-            errorMessage = message?.nilIfEmpty
-        }
-        return ReviewJobCore.Lifecycle(
-            status: status,
-            startedAt: startedAt,
-            endedAt: endedAt,
-            cancellation: cancellation,
-            errorMessage: errorMessage,
-            terminal: terminal
-        )
-    }
-
     var output: ReviewJobCore.Output {
         ReviewJobCore.Output(
             summary: summary,
@@ -329,25 +289,8 @@ private extension TerminalReviewRecord {
                 timestamp: timestamp
             )]
         }
-        let terminalMessage: String?
-        switch terminal {
-        case .completed:
-            terminalMessage = nil
-        case .interrupted(.requested):
-            return []
-        case .interrupted(.server(let message)):
-            terminalMessage = message
-        case .interrupted(.transport(let message)):
-            terminalMessage = message
-        case .interrupted(.previousProcessExit):
-            terminalMessage = "The previous review process exited before completion."
-        case .failed(let message):
-            terminalMessage = message
-        }
-        let text = terminalMessage?.nilIfEmpty ?? summary.nilIfEmpty
-        guard let text else {
-            return []
-        }
+        if case .interrupted(.requested) = terminal { return [] }
+        guard let text = terminal.errorMessage ?? summary.nilIfEmpty else { return [] }
         return [ReviewLogEntry(
             kind: .error,
             text: text,

@@ -74,7 +74,14 @@ extension CodexReviewJob {
             self.targetSummary = targetSummary
         }
         if let status {
-            core.lifecycle.status = status
+            core.lifecycle = .init(
+                status: status,
+                exitCode: core.lifecycle.exitCode,
+                startedAt: core.lifecycle.startedAt,
+                endedAt: core.lifecycle.endedAt,
+                cancellation: core.lifecycle.cancellation,
+                errorMessage: core.lifecycle.errorMessage
+            )
         }
         if let endedAt {
             core.lifecycle.endedAt = endedAt

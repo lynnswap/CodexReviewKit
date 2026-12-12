@@ -460,19 +460,7 @@ public final class CodexReviewJob: Identifiable, Hashable {
     public internal(set) var sortOrder: Double
     public internal(set) var targetSummary: String
     public internal(set) var core: ReviewJobCore
-    public internal(set) var cancellationRequested: Bool {
-        get { pendingCancellationRequest != nil }
-        set {
-            if newValue {
-                precondition(
-                    pendingCancellationRequest != nil,
-                    "CodexReviewStore must create a pending cancellation receipt before setting cancellationRequested."
-                )
-            } else {
-                pendingCancellationRequest = nil
-            }
-        }
-    }
+    public var cancellationRequested: Bool { pendingCancellationRequest != nil }
     package var pendingCancellationRequest: ReviewCancellationRequestReceipt?
     @ObservationIgnored
     package var agentMessagesByItemID: [String: String]
@@ -537,6 +525,16 @@ public final class CodexReviewJob: Identifiable, Hashable {
         self.cappedLogBytes = initialState.logState.cappedBytes
         self.logRevision = 0
         self.lastLogMutation = .reload
+    }
+
+    func finish(_ terminal: ReviewTerminalRecord, at date: Date) {
+        pendingCancellationRequest = nil
+        core.lifecycle = .init(
+            terminal: terminal,
+            startedAt: core.lifecycle.startedAt,
+            endedAt: date,
+            exitCode: core.lifecycle.exitCode
+        )
     }
 
     package func belongs(toLiveSession sessionID: String) -> Bool {

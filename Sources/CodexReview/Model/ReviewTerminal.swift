@@ -18,6 +18,24 @@ public enum ReviewTerminalRecord: Codable, Sendable, Hashable {
     case interrupted(ReviewInterruptionCause)
     case failed(message: String?)
 
+    package var status: ReviewJobState {
+        switch self {
+        case .completed: .succeeded
+        case .interrupted(.requested): .cancelled
+        case .interrupted, .failed: .failed
+        }
+    }
+
+    package var errorMessage: String? {
+        switch self {
+        case .completed: nil
+        case .interrupted(.requested(let request)): request.message.nilIfEmpty
+        case .interrupted(.server(let message)), .failed(let message): message?.nilIfEmpty
+        case .interrupted(.transport(let message)): message.nilIfEmpty
+        case .interrupted(.previousProcessExit): "The previous review process exited before completion."
+        }
+    }
+
     public var kind: ReviewTerminalKind {
         switch self {
         case .completed:

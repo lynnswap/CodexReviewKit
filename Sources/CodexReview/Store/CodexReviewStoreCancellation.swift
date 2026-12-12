@@ -102,14 +102,9 @@ extension CodexReviewStore {
         }
         let endedAt = clock.now()
         job.closeActiveCommandLogEntries(status: "canceled", completedAt: endedAt)
-        job.pendingCancellationRequest = nil
-        job.core.lifecycle.cancellation = cancellation
-        job.core.lifecycle.status = .cancelled
+        job.finish(.interrupted(.requested(cancellation)), at: endedAt)
         job.core.output.summary = cancellation.message
         job.core.output.hasFinalReview = false
-        job.core.lifecycle.errorMessage = cancellation.message.nilIfEmpty
-            ?? job.core.lifecycle.errorMessage
-        job.core.lifecycle.endedAt = endedAt
         job.applyReviewLogLimit()
         beginHistoryTerminalCommitIfNeeded(for: job)
         noteJobMutation()
@@ -311,19 +306,14 @@ extension CodexReviewStore {
         let resolvedError = failureMessage.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         var terminatedJobIDs: [String] = []
         for job in orderedJobs where job.isTerminal == false {
-            job.pendingCancellationRequest = nil
-            job.core.lifecycle.cancellation = nil
-            job.core.lifecycle.status = .failed
+            let message = resolvedError ?? reason.nilIfEmpty ?? job.core.lifecycle.errorMessage
+            job.finish(.failed(message: message?.nilIfEmpty), at: clock.now())
             if let resolvedError {
                 job.core.output.summary = "Failed to cancel review: \(resolvedError)"
             } else {
                 job.core.output.summary = "Failed to cancel review."
             }
             job.core.output.hasFinalReview = false
-            job.core.lifecycle.errorMessage = resolvedError
-                ?? reason.nilIfEmpty
-                ?? job.core.lifecycle.errorMessage
-            job.core.lifecycle.endedAt = clock.now()
             job.applyReviewLogLimit()
             beginHistoryTerminalCommitIfNeeded(for: job)
             terminatedJobIDs.append(job.id)

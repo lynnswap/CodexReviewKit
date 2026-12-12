@@ -1746,41 +1746,31 @@ struct CodexReviewMCPHTTPServerTests {
 
         try await withHTTPServer(store: store) { server in
             let sessionID = try await initializeSession(endpoint: await server.url)
-            @MainActor func job(
-                id: String,
-                status: ReviewJobState,
-                cancellation: ReviewCancellation? = nil,
-                terminal: ReviewTerminalRecord?
-            ) -> CodexReviewJob {
+            @MainActor func job(id: String, terminal: ReviewTerminalRecord? = nil) -> CodexReviewJob {
                 let job = CodexReviewJob.makeForTesting(
                     id: id,
                     sessionID: sessionID,
                     cwd: "/tmp/project",
                     targetSummary: id,
-                    status: status,
-                    cancellation: cancellation,
-                    summary: id,
-                    errorMessage: status == .failed ? id : nil
+                    status: .running,
+                    summary: id
                 )
-                job.core.lifecycle.terminal = terminal
+                if let terminal {
+                    job.finish(terminal, at: Date())
+                }
                 return job
             }
 
             let requested = ReviewCancellation.mcpClient(message: "Stop")
             let jobs = [
-                job(id: "running", status: .running, terminal: nil),
-                job(id: "completed", status: .succeeded, terminal: .completed),
-                job(id: "failed-null", status: .failed, terminal: .failed(message: nil)),
-                job(id: "failed-message", status: .failed, terminal: .failed(message: "Failure")),
-                job(id: "server", status: .failed, terminal: .interrupted(.server(message: nil))),
-                job(id: "transport", status: .failed, terminal: .interrupted(.transport(message: "Disconnected"))),
-                job(id: "previous", status: .failed, terminal: .interrupted(.previousProcessExit)),
-                job(
-                    id: "requested",
-                    status: .cancelled,
-                    cancellation: requested,
-                    terminal: .interrupted(.requested(requested))
-                ),
+                job(id: "running"),
+                job(id: "completed", terminal: .completed),
+                job(id: "failed-null", terminal: .failed(message: nil)),
+                job(id: "failed-message", terminal: .failed(message: "Failure")),
+                job(id: "server", terminal: .interrupted(.server(message: nil))),
+                job(id: "transport", terminal: .interrupted(.transport(message: "Disconnected"))),
+                job(id: "previous", terminal: .interrupted(.previousProcessExit)),
+                job(id: "requested", terminal: .interrupted(.requested(requested))),
             ]
             store.loadForTesting(
                 serverState: .running,

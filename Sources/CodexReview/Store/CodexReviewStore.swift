@@ -449,7 +449,7 @@ public final class CodexReviewStore {
                     runtimeState = .failed(generation: generation, retainedMCP: mcp, failureIncident: nil)
                 }
                 for job in jobs where job.isTerminal == false && queuedReviewStarts[job.id] == nil {
-                    markReviewFailed(job, message: cause, terminal: .interrupted(.transport(message: cause)))
+                    finishFailedReview(job, terminal: .interrupted(.transport(message: cause)))
                 }
                 serverState = .failed(cause)
                 writeDiagnosticsIfNeeded()
