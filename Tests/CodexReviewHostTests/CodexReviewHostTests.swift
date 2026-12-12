@@ -146,18 +146,52 @@ struct CodexReviewHostTests {
         #expect(store.auth.selectedAccount?.accountKey == "review@example.com")
 
         let effort = try #require(CodexReviewSettings.ReasoningEffort(rawValue: "future-effort"))
+        let beforeWrite = await transport.recordedRequests().count
         await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
-        var updated = initial
-        updated.modelReasoningEffort = effort.rawValue
-        try await transport.enqueue(AppServerAPI.Config.Read.Response(config: updated), for: "config/read")
-        try await transport.enqueue(AppServerAPI.Model.List.Response(data: []), for: "model/list")
         await store.updateSettingsReasoningEffort(effort)
-        let write = try #require(await transport.recordedRequests().first { $0.method == "config/batchWrite" })
+        let requests = await transport.recordedRequests().dropFirst(beforeWrite)
+        #expect(requests.map(\.method).filter { $0.hasPrefix("config") || $0 == "model/list" } == ["config/batchWrite"])
+        let write = try #require(requests.first { $0.method == "config/batchWrite" })
         let params = try #require(JSONSerialization.jsonObject(with: write.params) as? [String: Any])
         let edit = try #require((params["edits"] as? [[String: Any]])?.first)
         #expect(edit["keyPath"] as? String == "model_reasoning_effort")
         #expect(edit["value"] as? String == effort.rawValue)
         #expect(store.settings.selectedReasoningEffort == effort)
+        #expect(store.backend.initialSettingsSnapshot.reasoningEffort == effort)
+        #expect(store.settings.lastErrorMessage == nil)
+
+        func enqueueSettingsRead(_ effort: String) async throws {
+            var config = initial
+            config.modelReasoningEffort = effort
+            try await transport.enqueue(AppServerAPI.Config.Read.Response(config: config), for: "config/read")
+            try await transport.enqueue(AppServerAPI.Model.List.Response(data: []), for: "model/list")
+        }
+
+        await transport.enqueueRawResponse(Data(#"{"status":"okOverridden"}"#.utf8), for: "config/batchWrite")
+        try await enqueueSettingsRead("high")
+        await store.updateSettingsReasoningEffort(.low)
+        #expect(store.backend.initialSettingsSnapshot.reasoningEffort == .high)
+
+        await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
+        try await enqueueSettingsRead("medium")
+        await transport.beforeReturningNextResponse(method: "config/read") {
+            await store.updateSettingsServiceTier(.flex)
+        }
+        await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
+        await store.clearSettingsReasoningEffort()
+        #expect(store.backend.initialSettingsSnapshot.reasoningEffort == .medium)
+        #expect(store.backend.initialSettingsSnapshot.serviceTier == .flex)
+        #expect(store.settings.selectedServiceTier == .flex)
+        #expect(store.settings.lastErrorMessage == nil)
+
+        await transport.enqueueFailure(.responseError(code: -32602, message: "Invalid effort"), for: "config/batchWrite")
+        await store.updateSettingsReasoningEffort(.high)
+        #expect(store.settings.lastErrorMessage != nil)
+        #expect(store.backend.initialSettingsSnapshot.reasoningEffort == .medium)
+
+        try await enqueueSettingsRead("ultra")
+        await store.refreshSettings()
+        #expect(store.settings.selectedReasoningEffort == .ultra)
         await store.stop()
     }
 

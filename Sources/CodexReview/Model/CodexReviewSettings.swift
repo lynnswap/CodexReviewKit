@@ -1,6 +1,11 @@
 import Foundation
 
 package enum CodexReviewSettings {
+    package enum WriteStatus: Sendable {
+        case applied
+        case requiresRefresh
+    }
+
     package enum Edit: Equatable, Sendable {
         case model(String?)
         case reasoningEffort(ReasoningEffort?)

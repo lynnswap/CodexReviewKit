@@ -555,7 +555,7 @@ package actor FakeCodexReviewBackend: CodexReviewBackend {
         return settings
     }
 
-    package func applySettings(_ edits: [CodexReviewSettings.Edit]) async throws -> CodexReviewSettings.Snapshot {
+    package func applySettings(_ edits: [CodexReviewSettings.Edit]) async throws -> CodexReviewSettings.WriteStatus {
         commands.append(.applySettings(edits))
         await settingsUpdateStartedGate.open()
         await settingsUpdateGate?.waitIgnoringCancellation()
@@ -574,7 +574,7 @@ package actor FakeCodexReviewBackend: CodexReviewBackend {
             throw FakeCodexReviewBackendError(message: settingsUpdateFailureMessage)
         }
         settings.apply(edits)
-        return settings
+        return .applied
     }
 
     package func readAuth() async throws -> CodexReviewBackendModel.Account.Snapshot? {
@@ -1583,7 +1583,8 @@ package final class TestingCodexReviewStoreBackend: CodexReviewStoreBackend {
     }
 
     package func updateSettings(_ edits: [CodexReviewSettings.Edit]) async throws {
-        currentSettingsSnapshot = try await reviewBackend.applySettings(edits)
+        _ = try await reviewBackend.applySettings(edits)
+        currentSettingsSnapshot = await reviewBackend.settingsSnapshot()
     }
 }
 

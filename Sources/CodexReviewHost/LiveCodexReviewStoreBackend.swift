@@ -1274,7 +1274,12 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         guard activeRuntimeHandle != nil, let appServerBackend else {
             return
         }
-        settingsSnapshot = try await appServerBackend.applySettings(edits)
+        switch try await appServerBackend.applySettings(edits) {
+        case .applied:
+            settingsSnapshot.apply(edits)
+        case .requiresRefresh:
+            settingsSnapshot = try await appServerBackend.readSettings()
+        }
     }
 
     func refreshAuth(auth: CodexReviewAuthModel) async {
