@@ -38,7 +38,6 @@ struct ReviewTerminalContractTests {
 
     @Test func lifecycleRejectsNewTerminalAndLegacyStatusMismatch() throws {
         let lifecycle = ReviewJobCore.Lifecycle(
-            status: .succeeded,
             terminal: .completed
         )
         var object = try #require(
@@ -52,7 +51,7 @@ struct ReviewTerminalContractTests {
         }
     }
 
-    @Test func terminalKindsRemainTyped() {
+    @Test func terminalKindsAndStatusesSurviveLifecycleCoding() throws {
         let cancellation = ReviewCancellation.mcpClient(message: "Stop")
         let values: [ReviewTerminalRecord] = [
             .completed,
@@ -63,6 +62,12 @@ struct ReviewTerminalContractTests {
             .failed(message: nil),
         ]
 
+        let restored = try values.map { terminal in
+            let encoded = try JSONEncoder().encode(ReviewJobCore.Lifecycle(terminal: terminal))
+            return try JSONDecoder().decode(ReviewJobCore.Lifecycle.self, from: encoded)
+        }
+        #expect(restored.compactMap(\.terminal) == values)
+        #expect(restored.map(\.status) == [.succeeded, .cancelled, .failed, .failed, .failed, .failed])
         #expect(values.map(\.kind) == [
             .completed,
             .interrupted,

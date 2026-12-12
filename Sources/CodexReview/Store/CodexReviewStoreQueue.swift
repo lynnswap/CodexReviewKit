@@ -82,8 +82,7 @@ extension CodexReviewStore {
             defer { next.start.finishDispatch(worker: dispatchedWorker) }
             guard let job = job(id: next.id), job.isTerminal == false else { continue }
             let startedAt = clock.now()
-            job.core.lifecycle.status = .running
-            job.core.lifecycle.startedAt = startedAt
+            job.core.lifecycle.start(at: startedAt)
             job.core.output.summary = "Review started."
             do {
                 do {

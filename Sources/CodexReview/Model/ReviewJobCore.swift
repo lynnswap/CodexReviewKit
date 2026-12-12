@@ -21,24 +21,29 @@ public struct ReviewJobCore: Codable, Sendable, Hashable {
     }
 
     public struct Lifecycle: Codable, Sendable, Hashable {
-        public internal(set) var status: ReviewJobState {
-            didSet { adoptTerminalForRuntimeTransitionIfNeeded() }
+        private enum Phase: Hashable, Sendable {
+            // The public status-only initializer and older payloads carry no terminal cause.
+            case status(ReviewJobState)
+            case finished(ReviewTerminalRecord)
         }
+
+        private var phase: Phase
+        public var status: ReviewJobState {
+            switch phase {
+            case .status(let status): status
+            case .finished(let terminal): terminal.status
+            }
+        }
+
+        public var terminal: ReviewTerminalRecord? {
+            if case .finished(let terminal) = phase { terminal } else { nil }
+        }
+
         public internal(set) var exitCode: Int?
         public internal(set) var startedAt: Date?
         public internal(set) var endedAt: Date?
-        public internal(set) var cancellation: ReviewCancellation? {
-            didSet { adoptTerminalForRuntimeTransitionIfNeeded() }
-        }
-        public internal(set) var errorMessage: String? {
-            didSet {
-                if status == .failed,
-                   case .failed = terminal {
-                    terminal = .failed(message: errorMessage?.nilIfEmpty)
-                }
-            }
-        }
-        public internal(set) var terminal: ReviewTerminalRecord?
+        public internal(set) var cancellation: ReviewCancellation?
+        public internal(set) var errorMessage: String?
 
         public init(
             status: ReviewJobState,
@@ -48,37 +53,33 @@ public struct ReviewJobCore: Codable, Sendable, Hashable {
             cancellation: ReviewCancellation? = nil,
             errorMessage: String? = nil
         ) {
-            self.status = status
+            phase = .status(status)
             self.exitCode = exitCode
             self.startedAt = startedAt
             self.endedAt = endedAt
             self.cancellation = cancellation
             self.errorMessage = errorMessage
-            self.terminal = nil
         }
 
         package init(
-            status: ReviewJobState,
-            exitCode: Int? = nil,
+            terminal: ReviewTerminalRecord,
             startedAt: Date? = nil,
             endedAt: Date? = nil,
-            cancellation: ReviewCancellation? = nil,
-            errorMessage: String? = nil,
-            terminal: ReviewTerminalRecord?
+            exitCode: Int? = nil
         ) {
-            self.init(
-                status: status,
-                exitCode: exitCode,
-                startedAt: startedAt,
-                endedAt: endedAt,
-                cancellation: cancellation,
-                errorMessage: errorMessage
-            )
-            precondition(
-                Self.isCompatible(status: status, terminal: terminal),
-                "ReviewJobCore.Lifecycle package initializer owns terminal/status consistency."
-            )
-            self.terminal = terminal
+            phase = .finished(terminal)
+            self.startedAt = startedAt
+            self.endedAt = endedAt
+            self.exitCode = exitCode
+            if case .interrupted(.requested(let request)) = terminal {
+                cancellation = request
+            }
+            errorMessage = terminal.errorMessage
+        }
+
+        mutating func start(at date: Date) {
+            phase = .status(.running)
+            startedAt = date
         }
 
         public init(from decoder: any Decoder) throws {
@@ -88,14 +89,14 @@ public struct ReviewJobCore: Codable, Sendable, Hashable {
                 ReviewTerminalRecord.self,
                 forKey: .terminal
             )
-            guard Self.isCompatible(status: status, terminal: terminal) else {
+            if let terminal, terminal.status != status {
                 throw DecodingError.dataCorruptedError(
                     forKey: .terminal,
                     in: container,
                     debugDescription: "Lifecycle terminal does not agree with its legacy status."
                 )
             }
-            self.status = status
+            phase = terminal.map(Phase.finished) ?? .status(status)
             self.exitCode = try container.decodeIfPresent(Int.self, forKey: .exitCode)
             self.startedAt = try container.decodeIfPresent(Date.self, forKey: .startedAt)
             self.endedAt = try container.decodeIfPresent(Date.self, forKey: .endedAt)
@@ -104,7 +105,6 @@ public struct ReviewJobCore: Codable, Sendable, Hashable {
                 forKey: .cancellation
             )
             self.errorMessage = try container.decodeIfPresent(String.self, forKey: .errorMessage)
-            self.terminal = terminal
         }
 
         public func encode(to encoder: any Encoder) throws {
@@ -126,44 +126,6 @@ public struct ReviewJobCore: Codable, Sendable, Hashable {
             case cancellation
             case errorMessage
             case terminal
-        }
-
-        private mutating func adoptTerminalForRuntimeTransitionIfNeeded() {
-            guard terminal == nil else {
-                return
-            }
-            switch status {
-            case .queued, .running:
-                break
-            case .succeeded:
-                terminal = .completed
-            case .cancelled:
-                if let cancellation {
-                    terminal = .interrupted(.requested(cancellation))
-                }
-            case .failed:
-                terminal = .failed(message: errorMessage?.nilIfEmpty)
-            }
-        }
-
-        private static func isCompatible(
-            status: ReviewJobState,
-            terminal: ReviewTerminalRecord?
-        ) -> Bool {
-            guard let terminal else {
-                return true
-            }
-            switch terminal {
-            case .completed:
-                return status == .succeeded
-            case .interrupted(.requested):
-                return status == .cancelled
-            case .interrupted(.server),
-                .interrupted(.transport),
-                .interrupted(.previousProcessExit),
-                .failed:
-                return status == .failed
-            }
         }
     }
 

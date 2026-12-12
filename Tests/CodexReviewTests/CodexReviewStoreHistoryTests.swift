@@ -144,9 +144,8 @@ struct CodexReviewStoreHistoryTests {
                 sortOrder: 7,
                 target: .baseBranch("main"),
                 lifecycle: .init(
-                    status: .failed,
-                    startedAt: startedAt,
-                    terminal: .interrupted(.previousProcessExit)
+                    terminal: .interrupted(.previousProcessExit),
+                    startedAt: startedAt
                 ),
                 output: .init(summary: "Interrupted by previous process.")
             ),
@@ -185,9 +184,8 @@ struct CodexReviewStoreHistoryTests {
                 cwd: "/removed/worktrees/73d5/CodexReviewKit",
                 workspaceMetadata: metadata,
                 lifecycle: .init(
-                    status: .failed,
-                    startedAt: Date(timeIntervalSince1970: 100),
-                    terminal: .interrupted(.previousProcessExit)
+                    terminal: .interrupted(.previousProcessExit),
+                    startedAt: Date(timeIntervalSince1970: 100)
                 ),
                 output: .init(summary: "Interrupted by previous process.")
             ),
@@ -206,9 +204,8 @@ struct CodexReviewStoreHistoryTests {
                 cwd: "/tmp/first",
                 sortOrder: 0,
                 lifecycle: .init(
-                    status: .failed,
-                    startedAt: Date(timeIntervalSince1970: 1),
-                    terminal: .interrupted(.previousProcessExit)
+                    terminal: .interrupted(.previousProcessExit),
+                    startedAt: Date(timeIntervalSince1970: 1)
                 ),
                 output: .init(summary: "first")
             ),
@@ -217,9 +214,8 @@ struct CodexReviewStoreHistoryTests {
                 cwd: "/tmp/duplicate",
                 sortOrder: 0,
                 lifecycle: .init(
-                    status: .failed,
-                    startedAt: Date(timeIntervalSince1970: 1),
-                    terminal: .interrupted(.previousProcessExit)
+                    terminal: .interrupted(.previousProcessExit),
+                    startedAt: Date(timeIntervalSince1970: 1)
                 ),
                 output: .init(summary: "duplicate")
             ),
@@ -518,9 +514,8 @@ struct CodexReviewStoreHistoryTests {
             cwd: "/tmp/existing",
             sortOrder: .greatestFiniteMagnitude,
             lifecycle: .init(
-                status: .failed,
-                startedAt: Date(timeIntervalSince1970: 1),
-                terminal: .interrupted(.previousProcessExit)
+                terminal: .interrupted(.previousProcessExit),
+                startedAt: Date(timeIntervalSince1970: 1)
             ),
             output: .init(summary: "existing")
         )
@@ -718,10 +713,9 @@ struct CodexReviewStoreHistoryTests {
             workspaceSortOrder: 0,
             sortOrder: 0,
             lifecycle: .init(
-                status: .failed,
+                terminal: .failed(message: "old"),
                 startedAt: Date(timeIntervalSince1970: 1),
-                endedAt: Date(timeIntervalSince1970: 2),
-                terminal: .failed(message: "old")
+                endedAt: Date(timeIntervalSince1970: 2)
             ),
             output: .init(summary: "old")
         )
@@ -731,10 +725,9 @@ struct CodexReviewStoreHistoryTests {
             workspaceSortOrder: 1,
             sortOrder: 1,
             lifecycle: .init(
-                status: .failed,
+                terminal: .failed(message: "old"),
                 startedAt: Date(timeIntervalSince1970: 1),
-                endedAt: Date(timeIntervalSince1970: 2),
-                terminal: .failed(message: "old")
+                endedAt: Date(timeIntervalSince1970: 2)
             ),
             output: .init(summary: "old")
         )
@@ -1188,10 +1181,9 @@ struct CodexReviewStoreHistoryTests {
             id: "old-review",
             cwd: "/tmp/project",
             lifecycle: .init(
-                status: .succeeded,
+                terminal: .completed,
                 startedAt: Date(timeIntervalSince1970: 1),
-                endedAt: Date(timeIntervalSince1970: 2),
-                terminal: .completed
+                endedAt: Date(timeIntervalSince1970: 2)
             ),
             output: .init(
                 summary: "Old",
@@ -1383,10 +1375,9 @@ struct CodexReviewStoreHistoryTests {
             cwd: "/tmp/selected",
             sortOrder: 0,
             lifecycle: .init(
-                status: .failed,
+                terminal: .failed(message: "failed"),
                 startedAt: Date(timeIntervalSince1970: 1),
-                endedAt: Date(timeIntervalSince1970: 2),
-                terminal: .failed(message: "failed")
+                endedAt: Date(timeIntervalSince1970: 2)
             ),
             output: .init(summary: "failed")
         )
@@ -1395,10 +1386,9 @@ struct CodexReviewStoreHistoryTests {
             cwd: "/tmp/selected",
             sortOrder: 1,
             lifecycle: .init(
-                status: .failed,
+                terminal: .failed(message: "failed"),
                 startedAt: Date(timeIntervalSince1970: 1),
-                endedAt: Date(timeIntervalSince1970: 2),
-                terminal: .failed(message: "failed")
+                endedAt: Date(timeIntervalSince1970: 2)
             ),
             output: .init(summary: "failed")
         )
@@ -1407,10 +1397,9 @@ struct CodexReviewStoreHistoryTests {
             cwd: "/tmp/retained",
             sortOrder: 2,
             lifecycle: .init(
-                status: .succeeded,
+                terminal: .completed,
                 startedAt: Date(timeIntervalSince1970: 1),
-                endedAt: Date(timeIntervalSince1970: 2),
-                terminal: .completed
+                endedAt: Date(timeIntervalSince1970: 2)
             ),
             output: .init(
                 summary: "done",
@@ -1445,10 +1434,9 @@ struct CodexReviewStoreHistoryTests {
             id: "terminal",
             cwd: "/tmp/terminal",
             lifecycle: .init(
-                status: .failed,
+                terminal: .failed(message: "failed"),
                 startedAt: Date(timeIntervalSince1970: 1),
-                endedAt: Date(timeIntervalSince1970: 2),
-                terminal: .failed(message: "failed")
+                endedAt: Date(timeIntervalSince1970: 2)
             ),
             output: .init(summary: "failed")
         )
@@ -1484,10 +1472,9 @@ struct CodexReviewStoreHistoryTests {
             id: "old-review",
             cwd: "/tmp/old",
             lifecycle: .init(
-                status: .failed,
+                terminal: .failed(message: "failed"),
                 startedAt: Date(timeIntervalSince1970: 1),
-                endedAt: Date(timeIntervalSince1970: 2),
-                terminal: .failed(message: "failed")
+                endedAt: Date(timeIntervalSince1970: 2)
             ),
             output: .init(summary: "failed")
         )
@@ -1526,10 +1513,9 @@ struct CodexReviewStoreHistoryTests {
             workspaceSortOrder: 3,
             sortOrder: 5,
             lifecycle: .init(
-                status: .failed,
+                terminal: .failed(message: "failed"),
                 startedAt: Date(timeIntervalSince1970: 1),
-                endedAt: Date(timeIntervalSince1970: 2),
-                terminal: .failed(message: "failed")
+                endedAt: Date(timeIntervalSince1970: 2)
             ),
             output: .init(summary: "failed")
         )
@@ -1640,9 +1626,8 @@ struct CodexReviewStoreHistoryTests {
             workspaceSortOrder: 0,
             sortOrder: 0,
             lifecycle: .init(
-                status: .failed,
-                startedAt: Date(timeIntervalSince1970: 1),
-                terminal: .interrupted(.previousProcessExit)
+                terminal: .interrupted(.previousProcessExit),
+                startedAt: Date(timeIntervalSince1970: 1)
             ),
             output: .init(summary: "first")
         )
@@ -1652,9 +1637,8 @@ struct CodexReviewStoreHistoryTests {
             workspaceSortOrder: 1,
             sortOrder: 1,
             lifecycle: .init(
-                status: .failed,
-                startedAt: Date(timeIntervalSince1970: 1),
-                terminal: .interrupted(.previousProcessExit)
+                terminal: .interrupted(.previousProcessExit),
+                startedAt: Date(timeIntervalSince1970: 1)
             ),
             output: .init(summary: "second")
         )
@@ -1689,9 +1673,8 @@ struct CodexReviewStoreHistoryTests {
             cwd: "/tmp/project",
             sortOrder: 0,
             lifecycle: .init(
-                status: .failed,
-                startedAt: Date(timeIntervalSince1970: 1),
-                terminal: .interrupted(.previousProcessExit)
+                terminal: .interrupted(.previousProcessExit),
+                startedAt: Date(timeIntervalSince1970: 1)
             ),
             output: .init(summary: "first")
         )
@@ -1700,9 +1683,8 @@ struct CodexReviewStoreHistoryTests {
             cwd: "/tmp/project",
             sortOrder: 1,
             lifecycle: .init(
-                status: .failed,
-                startedAt: Date(timeIntervalSince1970: 1),
-                terminal: .interrupted(.previousProcessExit)
+                terminal: .interrupted(.previousProcessExit),
+                startedAt: Date(timeIntervalSince1970: 1)
             ),
             output: .init(summary: "second")
         )
@@ -1734,9 +1716,8 @@ struct CodexReviewStoreHistoryTests {
                 workspaceSortOrder: 1,
                 sortOrder: 5,
                 lifecycle: .init(
-                    status: .failed,
-                    startedAt: Date(timeIntervalSince1970: 1),
-                    terminal: .interrupted(.previousProcessExit)
+                    terminal: .interrupted(.previousProcessExit),
+                    startedAt: Date(timeIntervalSince1970: 1)
                 ),
                 output: .init(summary: "primary first")
             ),
@@ -1746,9 +1727,8 @@ struct CodexReviewStoreHistoryTests {
                 workspaceSortOrder: 1,
                 sortOrder: 3,
                 lifecycle: .init(
-                    status: .failed,
-                    startedAt: Date(timeIntervalSince1970: 1),
-                    terminal: .interrupted(.previousProcessExit)
+                    terminal: .interrupted(.previousProcessExit),
+                    startedAt: Date(timeIntervalSince1970: 1)
                 ),
                 output: .init(summary: "primary second")
             ),
@@ -1758,9 +1738,8 @@ struct CodexReviewStoreHistoryTests {
                 workspaceSortOrder: 0,
                 sortOrder: 2,
                 lifecycle: .init(
-                    status: .failed,
-                    startedAt: Date(timeIntervalSince1970: 1),
-                    terminal: .interrupted(.previousProcessExit)
+                    terminal: .interrupted(.previousProcessExit),
+                    startedAt: Date(timeIntervalSince1970: 1)
                 ),
                 output: .init(summary: "worktree first")
             ),
@@ -1770,9 +1749,8 @@ struct CodexReviewStoreHistoryTests {
                 workspaceSortOrder: 0,
                 sortOrder: 0,
                 lifecycle: .init(
-                    status: .failed,
-                    startedAt: Date(timeIntervalSince1970: 1),
-                    terminal: .interrupted(.previousProcessExit)
+                    terminal: .interrupted(.previousProcessExit),
+                    startedAt: Date(timeIntervalSince1970: 1)
                 ),
                 output: .init(summary: "worktree second")
             ),
@@ -1782,9 +1760,8 @@ struct CodexReviewStoreHistoryTests {
                 workspaceSortOrder: -1,
                 sortOrder: 4,
                 lifecycle: .init(
-                    status: .failed,
-                    startedAt: Date(timeIntervalSince1970: 1),
-                    terminal: .interrupted(.previousProcessExit)
+                    terminal: .interrupted(.previousProcessExit),
+                    startedAt: Date(timeIntervalSince1970: 1)
                 ),
                 output: .init(summary: "unrelated first")
             ),
@@ -1794,9 +1771,8 @@ struct CodexReviewStoreHistoryTests {
                 workspaceSortOrder: -1,
                 sortOrder: 1,
                 lifecycle: .init(
-                    status: .failed,
-                    startedAt: Date(timeIntervalSince1970: 1),
-                    terminal: .interrupted(.previousProcessExit)
+                    terminal: .interrupted(.previousProcessExit),
+                    startedAt: Date(timeIntervalSince1970: 1)
                 ),
                 output: .init(summary: "unrelated second")
             ),
@@ -1855,10 +1831,9 @@ struct CodexReviewStoreHistoryTests {
             cwd: "/tmp/old",
             workspaceSortOrder: 0,
             lifecycle: .init(
-                status: .failed,
+                terminal: .failed(message: "old"),
                 startedAt: Date(timeIntervalSince1970: 1),
-                endedAt: Date(timeIntervalSince1970: 2),
-                terminal: .failed(message: "old")
+                endedAt: Date(timeIntervalSince1970: 2)
             ),
             output: .init(summary: "old")
         )

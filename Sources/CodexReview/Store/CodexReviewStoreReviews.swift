@@ -1373,49 +1373,22 @@ extension CodexReviewStore {
         writeDiagnosticsIfNeeded()
     }
 
-    package func markReviewFailed(
-        _ job: CodexReviewJob,
-        message: String?,
-        terminal: ReviewTerminalRecord? = nil
-    ) {
-        guard job.isTerminal == false else {
-            return
-        }
-        clearPendingCancellationProjection(for: job)
-        let displayMessage = message?.nilIfEmpty ?? "Review failed."
+    package func markReviewFailed(_ job: CodexReviewJob, message: String?) {
+        finishFailedReview(job, terminal: .failed(message: message?.nilIfEmpty))
+    }
+
+    func finishFailedReview(_ job: CodexReviewJob, terminal: ReviewTerminalRecord) {
+        guard !job.isTerminal else { return }
+        let displayMessage = terminal.errorMessage ?? "Review failed."
         let endedAt = clock.now()
         job.closeActiveCommandLogEntries(status: "failed", completedAt: endedAt)
-        job.core.lifecycle.terminal = terminal ?? .failed(message: message?.nilIfEmpty)
-        job.core.lifecycle.status = .failed
-        job.core.lifecycle.endedAt = endedAt
-        job.core.lifecycle.errorMessage = message?.nilIfEmpty
+        job.finish(terminal, at: endedAt)
         job.core.output.summary = displayMessage
         job.appendLogEntry(.init(kind: .error, text: displayMessage, timestamp: endedAt))
         job.applyReviewLogLimit()
         beginHistoryTerminalCommitIfNeeded(for: job)
         writeDiagnosticsIfNeeded()
         resumeReviewWaiters(for: job.id)
-    }
-
-    private func markReviewInterrupted(
-        _ job: CodexReviewJob,
-        cause: ReviewInterruptionCause
-    ) {
-        let message: String? = switch cause {
-        case .requested(let cancellation):
-            cancellation.message
-        case .server(let message):
-            message
-        case .transport(let message):
-            message
-        case .previousProcessExit:
-            "The previous review process exited before completion."
-        }
-        markReviewFailed(
-            job,
-            message: message,
-            terminal: .interrupted(cause)
-        )
     }
 
     private func applyReviewWorkerInputFailure(
@@ -1429,7 +1402,7 @@ extension CodexReviewStore {
         case .protocolViolation, .workerContract:
             markReviewFailed(job, message: failure.localizedDescription)
         case .recoverableNetwork, .ownerForcedConnectionClose, .unexpectedConnection, .process:
-            markReviewInterrupted(job, cause: .transport(message: failure.localizedDescription))
+            finishFailedReview(job, terminal: .interrupted(.transport(message: failure.localizedDescription)))
         case .ownerCancellation:
             try? completeCancellationLocally(
                 jobID: job.id,
@@ -2001,7 +1974,7 @@ extension CodexReviewStore {
                     cancellation: cancellation
                 )
             } else {
-                markReviewInterrupted(job, cause: cause)
+                finishFailedReview(job, terminal: terminal)
             }
         }
     }
@@ -2084,7 +2057,6 @@ extension CodexReviewStore {
                 timestamp: clock.now()
             ))
         case .completed(let summary, let result):
-            clearPendingCancellationProjection(for: job)
             completeReview(job, summary: summary, result: result)
         case .failed(let message):
             markReviewFailed(job, message: message)
@@ -2096,20 +2068,11 @@ extension CodexReviewStore {
                     cancellation: cancellation
                 )
             } else {
-                markReviewInterrupted(
-                    job,
-                    cause: .server(message: message?.nilIfEmpty)
-                )
+                finishFailedReview(job, terminal: .interrupted(.server(message: message?.nilIfEmpty)))
             }
         }
         writeDiagnosticsIfNeeded()
         return currentRun
-    }
-
-    private func clearPendingCancellationProjection(for job: CodexReviewJob) {
-        job.pendingCancellationRequest = nil
-        job.core.lifecycle.cancellation = nil
-        job.core.lifecycle.errorMessage = nil
     }
 
     private func completePendingCancellationIfNeeded(for job: CodexReviewJob) -> Bool {
@@ -2143,9 +2106,7 @@ extension CodexReviewStore {
         }
         let endedAt = clock.now()
         job.closeActiveCommandLogEntries(status: "completed", completedAt: endedAt)
-        job.core.lifecycle.terminal = .completed
-        job.core.lifecycle.status = .succeeded
-        job.core.lifecycle.endedAt = endedAt
+        job.finish(.completed, at: endedAt)
         job.core.output.summary = summary
         job.core.output.lastAgentMessage = finalResult.text
         job.core.output.hasFinalReview = true
