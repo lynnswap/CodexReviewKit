@@ -252,15 +252,18 @@ final class ReviewMonitorTransportViewController: NSViewController {
     private func workspaceFindingEntries(
         for workspaces: [CodexReviewWorkspace]
     ) -> [ReviewMonitorWorkspaceFindingsView.Entry] {
-        workspaces.flatMap { workspace in
-            workspaceFindingEntries(in: workspace)
+        let jobs = store.orderedJobs(inWorkspaces: Set(workspaces.map(\.cwd)))
+        let jobsByCWD = Dictionary(grouping: jobs, by: \.cwd)
+        return workspaces.flatMap { workspace in
+            workspaceFindingEntries(in: workspace, jobs: jobsByCWD[workspace.cwd, default: []])
         }
     }
 
     private func workspaceFindingEntries(
-        in workspace: CodexReviewWorkspace
+        in workspace: CodexReviewWorkspace,
+        jobs: [CodexReviewJob]
     ) -> [ReviewMonitorWorkspaceFindingsView.Entry] {
-        store.orderedJobs(in: workspace).flatMap { job -> [ReviewMonitorWorkspaceFindingsView.Entry] in
+        jobs.flatMap { job -> [ReviewMonitorWorkspaceFindingsView.Entry] in
             guard let result = job.core.output.reviewResult,
                   result.state == .hasFindings
             else {
@@ -284,7 +287,7 @@ final class ReviewMonitorTransportViewController: NSViewController {
         for section: ReviewMonitorWorkspaceSectionSelection
     ) -> [CodexReviewWorkspace] {
         let workspacesByCWD = Dictionary(
-            uniqueKeysWithValues: store.orderedWorkspaces.map { ($0.cwd, $0) }
+            uniqueKeysWithValues: store.workspaces.map { ($0.cwd, $0) }
         )
         return section.workspaceCWDs.compactMap { workspacesByCWD[$0] }
     }

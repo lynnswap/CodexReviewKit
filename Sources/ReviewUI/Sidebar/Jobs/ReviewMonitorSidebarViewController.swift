@@ -107,11 +107,6 @@ final class ReviewMonitorSidebarViewController: NSViewController, NSOutlineViewD
         let dropChildIndex: Int
     }
 
-    private struct SidebarWorkspaceTopology {
-        let workspace: CodexReviewWorkspace
-        let jobs: [CodexReviewJob]
-    }
-
     private struct SidebarWorkspaceDropDestination {
         let storeInsertionIndex: Int
         let rootInsertionIndex: Int
@@ -448,9 +443,7 @@ final class ReviewMonitorSidebarViewController: NSViewController, NSOutlineViewD
             guard let self else {
                 return
             }
-            let workspaceTopologies = self.sidebarWorkspaceTopologies()
             let rootTopologies = self.sidebarRootTopologies(
-                from: workspaceTopologies,
                 filter: filter,
                 sortOrder: sortOrder
             )
@@ -492,45 +485,35 @@ final class ReviewMonitorSidebarViewController: NSViewController, NSOutlineViewD
         }
     }
 
-    private func sidebarWorkspaceTopologies() -> [SidebarWorkspaceTopology] {
-        store.orderedWorkspaces.map { workspace in
-            SidebarWorkspaceTopology(
-                workspace: workspace,
-                jobs: store.orderedJobs(in: workspace)
-            )
-        }
-    }
-
     private func sidebarRootTopologies(
-        from workspaceTopologies: [SidebarWorkspaceTopology],
         filter: SidebarJobFilter,
         sortOrder: SidebarWorkspaceSortOrder
     ) -> [SidebarRootTopology] {
-        let presentationsByCWD = ReviewMonitorWorkspaceSectioning.presentations(
-            for: workspaceTopologies.map(\.workspace)
-        )
+        let workspaces = store.orderedWorkspaces
+        let presentationsByCWD = ReviewMonitorWorkspaceSectioning.presentations(for: workspaces)
         workspacePresentationsByCWD = presentationsByCWD
-        var topologiesBySectionID: [String: [SidebarWorkspaceTopology]] = [:]
-        var sectionIdentityByID: [String: ReviewMonitorWorkspaceSectionIdentity] = [:]
-        var sectionOrder: [String] = []
+        var workspacesBySectionID: [String: [CodexReviewWorkspace]] = [:]
+        var sectionOrder: [ReviewMonitorWorkspaceSectionIdentity] = []
+        for workspace in workspaces {
+            guard let identity = presentationsByCWD[workspace.cwd]?.sectionIdentity else { continue }
+            if workspacesBySectionID[identity.id] == nil {
+                sectionOrder.append(identity)
+            }
+            workspacesBySectionID[identity.id, default: []].append(workspace)
+        }
 
-        for topology in workspaceTopologies {
-            guard let identity = presentationsByCWD[topology.workspace.cwd]?.sectionIdentity else {
-                continue
-            }
-            if topologiesBySectionID[identity.id] == nil {
-                sectionOrder.append(identity.id)
-            }
-            sectionIdentityByID[identity.id] = identity
-            topologiesBySectionID[identity.id, default: []].append(topology)
+        var jobsBySectionID: [String: [CodexReviewJob]] = [:]
+        for job in store.orderedJobs {
+            guard let id = presentationsByCWD[job.cwd]?.sectionIdentity.id else { continue }
+            jobsBySectionID[id, default: []].append(job)
         }
 
         if sortOrder == .latestJobAccepted {
-            sectionOrder = sectionOrder.enumerated().map { index, id in
+            sectionOrder = sectionOrder.enumerated().map { index, identity in
                 (
-                    id: id,
+                    identity: identity,
                     manualIndex: index,
-                    acceptedAt: topologiesBySectionID[id]?.flatMap(\.jobs).map(\.acceptedAt).max()
+                    acceptedAt: jobsBySectionID[identity.id]?.lazy.map(\.acceptedAt).max()
                 )
             }.sorted { lhs, rhs in
                 switch (lhs.acceptedAt, rhs.acceptedAt) {
@@ -543,36 +526,18 @@ final class ReviewMonitorSidebarViewController: NSViewController, NSOutlineViewD
                 default:
                     return lhs.manualIndex < rhs.manualIndex
                 }
-            }.map(\.id)
+            }.map(\.identity)
         }
 
-        var renderedSectionIDs: Set<String> = []
-        let rootTopologies = sectionOrder.compactMap { sectionID -> SidebarRootTopology? in
-            guard let topologies = topologiesBySectionID[sectionID],
-                  let identity = sectionIdentityByID[sectionID]
-            else {
-                return nil
-            }
-
-            renderedSectionIDs.insert(identity.id)
-            let sectionJobs = Self.filteredJobs(
-                in: store.orderedJobs(
-                    inWorkspaces: Set(topologies.map(\.workspace.cwd))
-                ),
-                filter: filter
-            )
+        workspaceSectionsByID = workspaceSectionsByID.filter { workspacesBySectionID[$0.key] != nil }
+        return sectionOrder.map { identity in
             let section = workspaceSection(
                 identity: identity,
-                workspaces: topologies.map(\.workspace),
-                jobs: sectionJobs
+                workspaces: workspacesBySectionID[identity.id, default: []],
+                jobs: Self.filteredJobs(in: jobsBySectionID[identity.id, default: []], filter: filter)
             )
-            return SidebarRootTopology(
-                item: section,
-                workspaces: section.workspaces
-            )
+            return SidebarRootTopology(item: section, workspaces: section.workspaces)
         }
-        workspaceSectionsByID = workspaceSectionsByID.filter { renderedSectionIDs.contains($0.key) }
-        return rootTopologies
     }
 
     private func workspaceSection(

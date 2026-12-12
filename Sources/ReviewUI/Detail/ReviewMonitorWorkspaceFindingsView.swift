@@ -97,7 +97,7 @@ final class ReviewMonitorWorkspaceFindingsView: NSView {
         var threadRanges: [NSRange]
     }
 
-    struct Entry {
+    struct Entry: Equatable {
         var threadID: String
         var targetSummary: String? = nil
         var priority: Int?
@@ -165,7 +165,7 @@ final class ReviewMonitorWorkspaceFindingsView: NSView {
     private let layoutManager: NSLayoutManager
     private let textContainer: NSTextContainer
     private var displayedText = ""
-    private var displayedThreadSignature = ""
+    private var displayedEntries: [Entry] = []
 
     override init(frame frameRect: NSRect) {
         let storage = NSTextStorage()
@@ -208,20 +208,11 @@ final class ReviewMonitorWorkspaceFindingsView: NSView {
 
     @discardableResult
     func render(entries: [Entry]) -> Bool {
-        let nextText = displayText(for: entries)
-        let nextThreadSignature = entries.map { entry in
-            "\(entry.threadID)\u{1F}\(entry.sectionTitle ?? "")\u{1F}\(entry.displayText)"
-        }
-        .joined(separator: "\u{1E}")
-        guard displayedText != nextText || displayedThreadSignature != nextThreadSignature else {
-            updateVisibility(hasFindings: entries.isEmpty == false)
-            return false
-        }
-
-        displayedText = nextText
-        displayedThreadSignature = nextThreadSignature
+        guard displayedEntries != entries else { return false }
+        displayedEntries = entries
+        displayedText = displayText(for: entries)
         replaceText(with: makeRenderedText(entries: entries))
-        textView.setAccessibilityValue(nextText)
+        textView.setAccessibilityValue(displayedText)
         updateVisibility(hasFindings: entries.isEmpty == false)
         return true
     }
@@ -243,14 +234,13 @@ final class ReviewMonitorWorkspaceFindingsView: NSView {
 
     @discardableResult
     func clear() -> Bool {
-        let changed = displayedText.isEmpty == false
-            || scrollView.isHidden == false
+        guard !displayedEntries.isEmpty || !scrollView.isHidden else { return false }
         displayedText = ""
-        displayedThreadSignature = ""
+        displayedEntries = []
         replaceText(with: RenderedText(attributedString: NSAttributedString(), threadRanges: []))
         textView.setAccessibilityValue("")
         scrollView.isHidden = true
-        return changed
+        return true
     }
 
     override func layout() {
