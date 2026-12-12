@@ -2046,29 +2046,12 @@ extension CodexReviewStore {
         guard job.isTerminal == false else {
             return currentRun
         }
-        let updatedRun = currentRun
         switch event {
         case .started:
             job.core.output.summary = "Review started."
-        case .message(let text):
-            job.core.output.lastAgentMessage = text
-            job.core.output.summary = text
-            job.appendLogEntry(.init(kind: .agentMessage, text: text, timestamp: clock.now()))
-        case .messageDelta(let text, let itemID):
-            guard let updatedMessage = job.appendAgentMessageDelta(itemID: itemID, delta: text) else {
-                return updatedRun
-            }
-            job.core.output.lastAgentMessage = updatedMessage
-            job.core.output.summary = updatedMessage
-            job.appendLogEntry(.init(
-                kind: .agentMessage,
-                groupID: itemID,
-                text: text,
-                timestamp: clock.now()
-            ))
         case .agentMessageDelta(let text, let itemID, let phase):
             guard let updatedMessage = job.appendAgentMessageDelta(itemID: itemID, delta: text) else {
-                return updatedRun
+                return currentRun
             }
             job.core.output.lastAgentMessage = updatedMessage
             job.core.output.summary = updatedMessage
@@ -2083,19 +2066,7 @@ extension CodexReviewStore {
                 ),
                 timestamp: clock.now()
             ))
-        case .log(let text):
-            job.appendLogEntry(.init(kind: .progress, text: text, timestamp: clock.now()))
         case .logEntry(let kind, let text, let groupID, let replacesGroup, let metadata, let audience):
-            if metadata?.sourceType == "suppressedFinalReviewCompanion",
-               let groupID {
-                job.replaceLogEntries(job.logEntries.filter {
-                    !($0.kind == .agentMessage && $0.groupID == groupID)
-                })
-                job.agentMessagesByItemID.removeValue(forKey: groupID)
-                job.completedAgentMessageItemIDs.remove(groupID)
-                writeDiagnosticsIfNeeded()
-                return updatedRun
-            }
             if kind == .agentMessage {
                 if let groupID, replacesGroup {
                     job.noteCompletedAgentMessage(itemID: groupID, text: text)
@@ -2132,7 +2103,7 @@ extension CodexReviewStore {
             }
         }
         writeDiagnosticsIfNeeded()
-        return updatedRun
+        return currentRun
     }
 
     private func clearPendingCancellationProjection(for job: CodexReviewJob) {
@@ -2156,23 +2127,19 @@ extension CodexReviewStore {
     private func completeReview(
         _ job: CodexReviewJob,
         summary: String,
-        result: String?
+        result finalResult: ReviewFinalResult
     ) {
-        guard job.isTerminal == false else {
-            return
-        }
-        let finalResult: ReviewFinalResult
-        do {
-            guard let result else {
-                throw ReviewIngestionError.missingFinalReview
+        guard !job.isTerminal else { return }
+        let suppressed = finalResult.suppressedAgentMessageItemIDs
+        if !suppressed.isEmpty {
+            job.replaceLogEntries(job.logEntries.filter { entry in
+                guard entry.kind == .agentMessage, let id = entry.groupID else { return true }
+                return !suppressed.contains(id)
+            })
+            for id in suppressed {
+                job.agentMessagesByItemID.removeValue(forKey: id)
+                job.completedAgentMessageItemIDs.remove(id)
             }
-            finalResult = try ReviewFinalResult(
-                validating: result,
-                source: .backendProvided
-            )
-        } catch {
-            markReviewFailed(job, message: error.localizedDescription)
-            return
         }
         let endedAt = clock.now()
         job.closeActiveCommandLogEntries(status: "completed", completedAt: endedAt)
@@ -2183,20 +2150,27 @@ extension CodexReviewStore {
         job.core.output.lastAgentMessage = finalResult.text
         job.core.output.hasFinalReview = true
         job.core.output.reviewResult = ParsedReviewResult.parse(finalReviewText: finalResult.text)
-        let hasCanonicalResultRow = job.logEntries.contains { entry in
-            guard entry.kind == .agentMessage else {
-                return false
-            }
-            return entry.metadata?.sourceType == "exitedReviewMode"
-                || entry.metadata?.sourceType == "canonicalReviewResult"
-        }
-        if hasCanonicalResultRow == false {
+        switch finalResult.source {
+        case .turnSummary(let id):
             job.appendLogEntry(.init(
-                kind: .agentMessage,
-                text: finalResult.text,
-                metadata: .init(sourceType: "canonicalReviewResult"),
+                kind: .agentMessage, groupID: id, replacesGroup: true, text: finalResult.text,
+                metadata: .init(
+                    sourceType: "canonicalReviewResult",
+                    detail: ReviewAgentMessagePhase.finalAnswer.rawValue,
+                    itemID: id
+                ),
                 timestamp: endedAt
             ))
+        case .exitedReviewMode, .backendProvided:
+            if !job.logEntries.contains(where: {
+                $0.kind == .agentMessage && ($0.metadata?.sourceType == "exitedReviewMode"
+                    || $0.metadata?.sourceType == "canonicalReviewResult")
+            }) {
+                job.appendLogEntry(.init(
+                    kind: .agentMessage, text: finalResult.text,
+                    metadata: .init(sourceType: "canonicalReviewResult"), timestamp: endedAt
+                ))
+            }
         }
         job.applyReviewLogLimit()
         beginHistoryTerminalCommitIfNeeded(for: job)
@@ -2802,7 +2776,7 @@ package func recordReviewEventTerminal(
     admission: ReviewStartAdmission,
     cancellationRequest: ReviewCancellationRequestReceipt? = nil
 ) async throws -> ReviewInterruptResolution? {
-    guard let terminal = reviewTerminalRecord(for: event) else { return nil }
+    guard let terminal = event.terminal else { return nil }
     return try await admission.recordCanonicalTerminal(
         terminal,
         for: run,
@@ -2810,21 +2784,10 @@ package func recordReviewEventTerminal(
     )
 }
 
-private func reviewTerminalRecord(
-    for event: CodexReviewBackendModel.Review.Event
-) -> ReviewTerminalRecord? {
-    switch event {
-    case .completed: .completed
-    case .failed(let message): .failed(message: message)
-    case .cancelled(let message): .interrupted(.server(message: message?.nilIfEmpty))
-    case .started, .message, .messageDelta, .agentMessageDelta, .log, .logEntry: nil
-    }
-}
-
 private extension CodexReviewBackendModel.Review.Event {
     var confirmsModelCapacityRecovery: Bool {
         switch self {
-        case .message, .messageDelta, .agentMessageDelta, .completed:
+        case .agentMessageDelta, .completed:
             true
         case .logEntry(let kind, _, _, _, let metadata, _):
             switch kind {
@@ -2841,14 +2804,14 @@ private extension CodexReviewBackendModel.Review.Event {
             case .diagnostic, .error, .progress, .event:
                 false
             }
-        case .started, .log, .failed, .cancelled:
+        case .started, .failed, .cancelled:
             false
         }
     }
 }
 
 private func reviewAttemptStreamFailure(from error: any Error) -> ReviewAttemptStreamFailure {
-    if let failure = (error as? BackendReviewEventMailboxError)?.failure {
+    if let failure = error as? ReviewAttemptStreamFailure {
         return failure
     }
     if error is CancellationError {

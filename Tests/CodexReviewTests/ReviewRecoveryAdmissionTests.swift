@@ -350,8 +350,8 @@ struct ReviewRecoveryAdmissionTests {
         do {
             _ = try await mailbox.next()
             Issue.record("Owner cancellation was delivered as normal completion.")
-        } catch let error as BackendReviewEventMailboxError {
-            #expect(error.failure == .ownerCancellation)
+        } catch let error as ReviewAttemptStreamFailure {
+            #expect(error == .ownerCancellation)
         } catch {
             Issue.record("Owner cancellation lost its typed failure: \(error)")
         }

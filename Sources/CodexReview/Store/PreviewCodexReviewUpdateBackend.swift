@@ -37,7 +37,10 @@ package final class PreviewCodexReviewUpdateBackend: PreviewCodexReviewStoreBack
         let mailbox = BackendReviewEventMailbox()
         mailboxes[run.threadID] = mailbox
         await started.open()
-        if completesReviews { await mailbox.append(.completed(summary: "Review completed.", result: "No findings.")) }
+        if completesReviews {
+            let result = try ReviewFinalResult(validating: "No findings.", source: .backendProvided)
+            await mailbox.append(.completed(summary: "Review completed.", result: result))
+        }
         return .init(run: run, events: mailbox)
     }
 

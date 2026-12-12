@@ -2059,7 +2059,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
 
         let threadStart = try #require(await transport.recordedRequests().first { $0.method == "thread/start" })
         let params = try JSONDecoder().decode(AppServerAPI.Thread.Start.Params.self, from: threadStart.params)
@@ -2407,30 +2407,6 @@ struct AppServerClientTests {
         #expect(await backend.unmatchedReviewNotificationCountForTesting() == 0)
     }
 
-    @Test func compatibilityStartCleansOutcomeUnknownBecauseItCannotPublishTheAdmission() async throws {
-        let transport = FakeJSONRPCTransport()
-        try await enqueueInitialize(transport)
-        try await transport.enqueue(
-            AppServerAPI.Thread.Start.Response(threadID: "thread-1"),
-            for: "thread/start"
-        )
-        await transport.enqueueCancellation(for: "turn/start")
-        let backend = AppServerCodexReviewBackend(client: .init(transport: transport))
-
-        await #expect(throws: CancellationError.self) {
-            try await backend.startReview(.init(
-                jobID: "job-1",
-                sessionID: "session-1",
-                request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-            ))
-        }
-
-        let methods = await transport.recordedRequests().map(\.method)
-        #expect(methods.contains("thread/backgroundTerminals/clean"))
-        #expect(methods.contains("thread/unsubscribe"))
-        #expect(methods.contains("thread/delete"))
-    }
-
     @Test func backendTreatsMalformedReviewStartResponseAsProtocolTerminal() async throws {
         let transport = FakeJSONRPCTransport()
         try await enqueueInitialize(transport)
@@ -2646,7 +2622,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
 
         let threadStarts = await transport.recordedRequests().filter { $0.method == "thread/start" }
         #expect(threadStarts.count == 1)
@@ -2677,7 +2653,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
 
         let threadStarts = await transport.recordedRequests().filter { $0.method == "thread/start" }
         #expect(threadStarts.count == 2)
@@ -2728,7 +2704,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
 
         let threadStarts = await transport.recordedRequests().filter { $0.method == "thread/start" }
         #expect(threadStarts.count == 3)
@@ -2761,7 +2737,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
 
         let threadStarts = await transport.recordedRequests().filter { $0.method == "thread/start" }
         #expect(threadStarts.count == 2)
@@ -2794,7 +2770,7 @@ struct AppServerClientTests {
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
             model: "gpt-5.5"
-        ))
+        ), admission: ReviewStartAdmission())
 
         let threadStart = try #require(await transport.recordedRequests().first { $0.method == "thread/start" })
         let params = try JSONDecoder().decode(AppServerAPI.Thread.Start.Params.self, from: threadStart.params)
@@ -2820,7 +2796,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
 
         #expect(run.threadID == "thread-1")
         #expect(run.turnID == "turn-1")
@@ -2846,7 +2822,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
 
         #expect(run.threadID == "parent-thread")
@@ -2882,7 +2858,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         try await backend.interruptReview(run, reason: .init(message: "Stop"))
 
         let request = try #require(await transport.recordedRequests().last)
@@ -2903,7 +2879,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
 
         try await transport.emitServerNotification(
@@ -2938,7 +2914,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         var iterator = await eventSequence(backend, run).makeAsyncIterator()
 
         try await transport.emitServerNotification(
@@ -3082,7 +3058,7 @@ struct AppServerClientTests {
 
         #expect(await transport.recordedCloseCallCount() == 1)
         #expect(await backend.notificationRouterIsRunningForTesting() == false)
-        await #expect(throws: BackendReviewEventMailboxError.self) {
+        await #expect(throws: ReviewAttemptStreamFailure.self) {
             _ = try await iterator.next()
         }
         await #expect(throws: JSONRPC.Error.closed) {
@@ -3134,7 +3110,7 @@ struct AppServerClientTests {
         }
         #expect(await transport.recordedCloseCallCount() == 1)
         #expect(await backend.notificationRouterIsRunningForTesting() == false)
-        await #expect(throws: BackendReviewEventMailboxError.self) {
+        await #expect(throws: ReviewAttemptStreamFailure.self) {
             _ = try await iterator.next()
         }
     }
@@ -3185,7 +3161,7 @@ struct AppServerClientTests {
         #expect(await backend.notificationRouterIsRunningForTesting() == false)
 
         var iterator = BackendReviewEventSequence(mailbox: attempt.events).makeAsyncIterator()
-        await #expect(throws: BackendReviewEventMailboxError.self) {
+        await #expect(throws: ReviewAttemptStreamFailure.self) {
             _ = try await iterator.next()
         }
     }
@@ -3240,7 +3216,7 @@ struct AppServerClientTests {
         try await close.value
         #expect(await closeCompletion.hasCompleted())
         var iterator = BackendReviewEventSequence(mailbox: attempt.events).makeAsyncIterator()
-        await #expect(throws: BackendReviewEventMailboxError.self) {
+        await #expect(throws: ReviewAttemptStreamFailure.self) {
             _ = try await iterator.next()
         }
     }
@@ -3305,7 +3281,7 @@ struct AppServerClientTests {
         try await close.value
         #expect(await closeCompletion.hasCompleted())
         var iterator = BackendReviewEventSequence(mailbox: recoveredAttempt.events).makeAsyncIterator()
-        await #expect(throws: BackendReviewEventMailboxError.self) {
+        await #expect(throws: ReviewAttemptStreamFailure.self) {
             _ = try await iterator.next()
         }
     }
@@ -3401,7 +3377,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         #expect(await transport.notificationStreamCount() == 1)
 
         await transport.finishNotificationStreams(throwing: JSONRPC.Error.closed)
@@ -3411,7 +3387,7 @@ struct AppServerClientTests {
         #expect(routerStopped)
 
         var iterator = await eventSequence(backend, run).makeAsyncIterator()
-        await #expect(throws: BackendReviewEventMailboxError.self) {
+        await #expect(throws: ReviewAttemptStreamFailure.self) {
             _ = try await iterator.next()
         }
         await transport.close()
@@ -3447,7 +3423,7 @@ struct AppServerClientTests {
             itemID: "message-1",
             phase: .commentary
         ))
-        await #expect(throws: BackendReviewEventMailboxError.self) {
+        await #expect(throws: ReviewAttemptStreamFailure.self) {
             _ = try await iterator.next()
         }
     }
@@ -3518,7 +3494,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         await transport.waitForRequestCount(3)
         try await transport.emitServerNotification(
             method: "turn/started",
@@ -3557,7 +3533,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         await transport.waitForRequestCount(3)
         try await transport.emitServerNotification(
             method: "turn/started",
@@ -3597,12 +3573,12 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project-1", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         async let second = backend.startReview(.init(
             jobID: "job-2",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project-2", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         _ = try await (first, second)
         await transport.waitForNotificationStreamCount(1)
 
@@ -3622,12 +3598,12 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project-1", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let secondRun = try await backend.startReview(.init(
             jobID: "job-2",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project-2", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let firstEvents = await eventSequence(backend, firstRun)
         let secondEvents = await eventSequence(backend, secondRun)
         var firstIterator = firstEvents.makeAsyncIterator()
@@ -3689,12 +3665,12 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project-1", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let secondRun = try await backend.startReview(.init(
             jobID: "job-2",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project-2", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         var firstIterator = await eventSequence(backend, firstRun).makeAsyncIterator()
         var secondIterator = await eventSequence(backend, secondRun).makeAsyncIterator()
 
@@ -3728,12 +3704,12 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project-1", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let secondRun = try await backend.startReview(.init(
             jobID: "job-2",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project-2", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         var firstIterator = await eventSequence(backend, firstRun).makeAsyncIterator()
         var secondIterator = await eventSequence(backend, secondRun).makeAsyncIterator()
 
@@ -3742,10 +3718,10 @@ struct AppServerClientTests {
             params: TestErrorNotification(message: "App-server failed.", willRetry: false)
         )
 
-        await #expect(throws: BackendReviewEventMailboxError.self) {
+        await #expect(throws: ReviewAttemptStreamFailure.self) {
             _ = try await firstIterator.next()
         }
-        await #expect(throws: BackendReviewEventMailboxError.self) {
+        await #expect(throws: ReviewAttemptStreamFailure.self) {
             _ = try await secondIterator.next()
         }
         #expect(await backend.notificationRouterMetricsForTesting().connectionFailures == 1)
@@ -3765,7 +3741,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         await transport.waitForRequestCount(3)
         try await transport.emitServerNotification(
             method: "turn/completed",
@@ -3792,7 +3768,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
 
         try await backend.interruptReview(run, reason: .init(message: "Stop"))
 
@@ -3898,7 +3874,7 @@ struct AppServerClientTests {
         var completed = false
         while let event = try await iterator.next() {
             if case .completed(_, let result) = event {
-                #expect(result == "No findings.")
+                #expect(result.text == "No findings.")
                 completed = true
             } else if case .failed(let message) = event {
                 Issue.record("Continued review failed: \(message)")
@@ -3935,7 +3911,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let recoveryReason = CodexReviewBackendModel.CancellationReason(
             message: "Network unavailable; waiting to reconnect.",
             purpose: .recovery
@@ -4007,7 +3983,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
 
         let recovered = try await backend.resumeTypedReviewRecovery(
             run,
@@ -4062,7 +4038,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         var iterator = await eventSequence(backend, startedRun).makeAsyncIterator()
         try await transport.emitServerNotification(
             method: "turn/started",
@@ -4578,7 +4554,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
 
         try await transport.emitServerNotification(
@@ -4634,7 +4610,7 @@ struct AppServerClientTests {
             replacesGroup: true,
             metadata: .init(sourceType: "exitedReviewMode")
         ))
-        #expect(try await iterator.next() == .completed(summary: "Succeeded.", result: "final review text"))
+        #expect(try await iterator.next()?.finalReview?.text == "final review text")
     }
 
     @Test func backendIgnoresTerminalNotificationFromStaleObservedTurn() async throws {
@@ -4648,7 +4624,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
 
         try await transport.emitServerNotification(
@@ -4711,7 +4687,7 @@ struct AppServerClientTests {
             replacesGroup: true,
             metadata: .init(sourceType: "exitedReviewMode")
         ))
-        #expect(try await iterator.next() == .completed(summary: "Succeeded.", result: "final review text"))
+        #expect(try await iterator.next()?.finalReview?.text == "final review text")
     }
 
     @Test func backendIgnoresNonTerminalNotificationFromStaleObservedTurn() async throws {
@@ -4725,7 +4701,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
 
         try await transport.emitServerNotification(
@@ -4775,7 +4751,7 @@ struct AppServerClientTests {
             replacesGroup: true,
             metadata: .init(sourceType: "exitedReviewMode")
         ))
-        #expect(try await iterator.next() == .completed(summary: "Succeeded.", result: "final review text"))
+        #expect(try await iterator.next()?.finalReview?.text == "final review text")
     }
 
     @Test func backendDoesNotCloseIgnoredTurnCommandLifecycleOnTrackedCompletion() async throws {
@@ -4816,7 +4792,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
 
         try await transport.emitServerNotification(
@@ -4856,7 +4832,7 @@ struct AppServerClientTests {
             replacesGroup: true,
             metadata: .init(sourceType: "exitedReviewMode")
         ))
-        #expect(try await iterator.next() == .completed(summary: "Succeeded.", result: "final review text"))
+        #expect(try await iterator.next()?.finalReview?.text == "final review text")
         #expect(try await iterator.next() == nil)
     }
 
@@ -4871,7 +4847,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
 
         try await transport.emitServerNotification(
@@ -4932,7 +4908,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
 
         try await transport.emitServerNotification(
@@ -4972,7 +4948,7 @@ struct AppServerClientTests {
             replacesGroup: true,
             metadata: .init(sourceType: "exitedReviewMode")
         ))
-        #expect(try await iterator.next() == .completed(summary: "Succeeded.", result: "final review text"))
+        #expect(try await iterator.next()?.finalReview?.text == "final review text")
         #expect(try await iterator.next() == nil)
     }
 
@@ -4988,7 +4964,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
         var iterator = events.makeAsyncIterator()
         try await transport.emitServerNotification(
@@ -5016,7 +4992,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
         var iterator = events.makeAsyncIterator()
         let startedAtMs: Int64 = 1_700_000_000_000
@@ -5083,7 +5059,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
         var iterator = events.makeAsyncIterator()
         let startedAtMs: Int64 = 1_700_000_000_000
@@ -5165,7 +5141,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
         try await transport.emitServerNotification(
             method: "item/reasoning/summaryTextDelta",
@@ -5233,7 +5209,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
 
         try await transport.emitServerNotification(
@@ -5271,7 +5247,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
 
         try await transport.emitServerNotification(
@@ -5316,7 +5292,7 @@ struct AppServerClientTests {
             replacesGroup: true,
             metadata: .init(sourceType: "exitedReviewMode")
         ))
-        #expect(try await iterator.next() == .completed(summary: "Succeeded.", result: "final review text"))
+        #expect(try await iterator.next()?.finalReview?.text == "final review text")
     }
 
     @Test func backendUsesCanonicalResponseTurnWhenStartedNotificationIsMissing() async throws {
@@ -5330,7 +5306,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
 
         try await transport.emitServerNotification(
@@ -5386,7 +5362,7 @@ struct AppServerClientTests {
             replacesGroup: true,
             metadata: .init(sourceType: "exitedReviewMode")
         ))
-        #expect(try await iterator.next() == .completed(summary: "Succeeded.", result: "final review text"))
+        #expect(try await iterator.next()?.finalReview?.text == "final review text")
     }
 
     @Test func backendKeepsCanonicalReviewIdentityWhileInterruptingActiveTurn() async throws {
@@ -5401,7 +5377,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
 
         try await transport.emitServerNotification(
@@ -5467,7 +5443,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
 
         try await transport.emitServerNotification(
@@ -5881,7 +5857,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
 
         try await transport.emitServerNotification(
@@ -5907,7 +5883,7 @@ struct AppServerClientTests {
             replacesGroup: true,
             metadata: .init(sourceType: "exitedReviewMode")
         ))
-        #expect(try await iterator.next() == .completed(summary: "Succeeded.", result: "final review text"))
+        #expect(try await iterator.next()?.finalReview?.text == "final review text")
     }
 
     @Test func backendCompletedAgentMessageReplacesPartialStateAndPreservesNonFinalMessage() async throws {
@@ -5926,7 +5902,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         var iterator = await eventSequence(backend, run).makeAsyncIterator()
 
         try await transport.emitServerNotification(
@@ -6044,17 +6020,7 @@ struct AppServerClientTests {
             replacesGroup: true,
             metadata: .init(sourceType: "exitedReviewMode")
         ))
-        #expect(try await iterator.next() == .logEntry(
-            kind: .agentMessage,
-            text: "",
-            groupID: "final",
-            replacesGroup: true,
-            metadata: .init(sourceType: "suppressedFinalReviewCompanion")
-        ))
-        #expect(try await iterator.next() == .completed(
-            summary: "Succeeded.",
-            result: "Canonical review"
-        ))
+        #expect(try await iterator.next()?.finalReview?.text == "Canonical review")
     }
 
     @Test func backendPromotesOnlyFinalAnswerPhaseToCanonicalResult() async throws {
@@ -6136,21 +6102,7 @@ struct AppServerClientTests {
                 itemID: "final"
             )
         ))
-        #expect(try await iterator.next() == .logEntry(
-            kind: .agentMessage,
-            text: "Final review",
-            groupID: "final",
-            replacesGroup: true,
-            metadata: .init(
-                sourceType: "canonicalReviewResult",
-                detail: "final_answer",
-                itemID: "final"
-            )
-        ))
-        #expect(try await iterator.next() == .completed(
-            summary: "Succeeded.",
-            result: "Final review"
-        ))
+        #expect(try await iterator.next()?.finalReview?.text == "Final review")
     }
 
     @Test func backendDoesNotPromoteCommentaryToCanonicalResult() async throws {
@@ -6282,21 +6234,7 @@ struct AppServerClientTests {
             )
         )
 
-        #expect(try await iterator.next() == .logEntry(
-            kind: .agentMessage,
-            text: "Final review",
-            groupID: "final",
-            replacesGroup: true,
-            metadata: .init(
-                sourceType: "canonicalReviewResult",
-                detail: "final_answer",
-                itemID: "final"
-            )
-        ))
-        #expect(try await iterator.next() == .completed(
-            summary: "Succeeded.",
-            result: "Final review"
-        ))
+        #expect(try await iterator.next()?.finalReview?.text == "Final review")
     }
 
     @Test func backendPreservesCommandLifecycleMetadata() async throws {
@@ -6964,7 +6902,7 @@ struct AppServerClientTests {
             replacesGroup: true,
             metadata: .init(sourceType: "exitedReviewMode")
         ))
-        #expect(try await iterator.next() == .completed(summary: "Succeeded.", result: "final review text"))
+        #expect(try await iterator.next()?.finalReview?.text == "final review text")
         #expect(try await iterator.next() == nil)
     }
 
@@ -7080,7 +7018,7 @@ struct AppServerClientTests {
             replacesGroup: true,
             metadata: .init(sourceType: "exitedReviewMode")
         ))
-        #expect(try await iterator.next() == .completed(summary: "Succeeded.", result: "final review text"))
+        #expect(try await iterator.next()?.finalReview?.text == "final review text")
         #expect(try await iterator.next() == nil)
     }
 
@@ -7356,7 +7294,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
         let events = await eventSequence(backend, run)
 
         try await transport.emitServerNotification(
@@ -7406,7 +7344,7 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        ))
+        ), admission: ReviewStartAdmission())
 
         try await transport.emitServerNotification(
             method: "item/started",
@@ -7447,7 +7385,7 @@ struct AppServerClientTests {
             replacesGroup: true,
             metadata: .init(sourceType: "exitedReviewMode")
         ))
-        #expect(try await iterator.next() == .completed(summary: "Succeeded.", result: "final review text"))
+        #expect(try await iterator.next()?.finalReview?.text == "final review text")
         #expect(try await iterator.next() == nil)
     }
 
@@ -7581,8 +7519,8 @@ struct AppServerClientTests {
         do {
             _ = try await capacityIterator.next()
             Issue.record("Expected a typed model-capacity attempt failure.")
-        } catch let error as BackendReviewEventMailboxError {
-            #expect(error.failure == .modelCapacity(message: "Capacity wording may change."))
+        } catch let error as ReviewAttemptStreamFailure {
+            #expect(error == .modelCapacity(message: "Capacity wording may change."))
         }
 
         let messageOnlyRun = CodexReviewBackendModel.Review.Run(
@@ -7638,9 +7576,9 @@ struct AppServerClientTests {
                 throw ReviewAttemptContractFailure(
                     message: "Expected a typed model-capacity attempt failure."
                 )
-            } catch let error as BackendReviewEventMailboxError {
-                try await admission.recordStreamTerminal(error.failure, for: attempt.run)
-                return error.failure
+            } catch let error as ReviewAttemptStreamFailure {
+                try await admission.recordStreamTerminal(error, for: attempt.run)
+                return error
             }
         }
         let recovery = Task {
@@ -7845,7 +7783,7 @@ struct AppServerClientTests {
         var completed = false
         while let event = try await iterator.next() {
             if case .completed(_, let review) = event {
-                #expect(review == "No findings.")
+                #expect(review.text == "No findings.")
                 completed = true
             } else if case .failed(let message) = event {
                 Issue.record("Concurrent review failed: \(message)")

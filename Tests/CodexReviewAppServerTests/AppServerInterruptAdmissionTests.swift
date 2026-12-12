@@ -156,10 +156,7 @@ struct AppServerInterruptAdmissionTests {
             reviewExitText: reviewText,
             companionText: reviewText
         )
-        #expect(events.last == .completed(
-            summary: "Succeeded.",
-            result: reviewText
-        ))
+        #expect(events.last?.finalReview?.text == reviewText)
     }
 
     @Test func canonicalInterruptedTerminalSurvivesConnectionCloseBeforeInterruptACK() async throws {
@@ -697,8 +694,8 @@ struct AppServerInterruptAdmissionTests {
         do {
             _ = try await attempt.events.next()
             Issue.record("A routing violation did not terminate the event mailbox.")
-        } catch let failure as BackendReviewEventMailboxError {
-            #expect(failure.failure == .protocolViolation(.init(
+        } catch let failure as ReviewAttemptStreamFailure {
+            #expect(failure == .protocolViolation(.init(
                 message: ReviewIngestionError.missingRoutingIdentity(
                     method: "error"
                 ).localizedDescription
@@ -730,8 +727,8 @@ struct AppServerInterruptAdmissionTests {
         do {
             _ = try await attempt.events.next()
             Issue.record("A process exit did not terminate the event mailbox.")
-        } catch let failure as BackendReviewEventMailboxError {
-            #expect(failure.failure == .process(.process(
+        } catch let failure as ReviewAttemptStreamFailure {
+            #expect(failure == .process(.process(
                 termination.localizedDescription
             )))
         }
@@ -773,8 +770,8 @@ struct AppServerInterruptAdmissionTests {
         do {
             _ = try await attempt.events.next()
             Issue.record("A connection termination did not end the event mailbox.")
-        } catch let failure as BackendReviewEventMailboxError {
-            #expect(failure.failure == expected)
+        } catch let failure as ReviewAttemptStreamFailure {
+            #expect(failure == expected)
         }
         await transport.close()
     }
@@ -1120,8 +1117,7 @@ private func assertProductCancellationArtifacts(
         text: String,
         audience: ReviewLogEntry.Audience
     )? in
-        guard case .logEntry(let kind, let text, let groupID, _, let metadata, let audience) = event,
-              metadata?.sourceType != "suppressedFinalReviewCompanion",
+        guard case .logEntry(let kind, let text, let groupID, _, _, let audience) = event,
               groupID == "review-exit" || groupID == "cancellation-companion"
         else {
             return nil
@@ -1151,8 +1147,7 @@ private func assertDeveloperCancellationArtifacts(
         groupID: String?,
         audience: ReviewLogEntry.Audience
     )? in
-        guard case .logEntry(let kind, _, let groupID, _, let metadata, let audience) = event,
-              metadata?.sourceType != "suppressedFinalReviewCompanion",
+        guard case .logEntry(let kind, _, let groupID, _, _, let audience) = event,
               groupID == "review-exit" || groupID == "cancellation-companion"
         else {
             return nil

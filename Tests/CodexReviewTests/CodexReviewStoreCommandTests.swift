@@ -50,7 +50,7 @@ struct CodexReviewStoreCommandTests {
 
             store.resumeReviewStarts()
             try await backend.waitForStartReview(timeout: .seconds(2))
-            await backend.yield(.completed(summary: "Succeeded.", result: "No findings."))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "No findings."))
             let result = try await request.value
             #expect(result.jobID == queued.id)
             #expect(result.core.lifecycle.status == .succeeded)
@@ -263,8 +263,8 @@ struct CodexReviewStoreCommandTests {
                 sessionID: "session-1",
                 request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
             )
-            await backend.yield(.log("started"))
-            await backend.yield(.completed(summary: "Succeeded.", result: "review text"))
+            await backend.yield(.logEntry(kind: .progress, text: "started"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "review text"))
             let read = try await result
 
             #expect(read.jobID == "job-1")
@@ -299,7 +299,7 @@ struct CodexReviewStoreCommandTests {
             #expect(running.core.lifecycle.status == .running)
             #expect(running.core.output.hasFinalReview == false)
 
-            await backend.yield(.completed(summary: "Succeeded.", result: "review text"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "review text"))
             let final = try await store.awaitReview(
                 sessionID: "session-1",
                 jobID: "job-1",
@@ -330,7 +330,7 @@ struct CodexReviewStoreCommandTests {
                 jobID: "job-1",
                 timeout: .seconds(1)
             )
-            await backend.yield(.completed(summary: "Succeeded.", result: "review text"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "review text"))
             let final = try await awaited
 
             #expect(final.core.lifecycle.status == .succeeded)
@@ -398,7 +398,7 @@ struct CodexReviewStoreCommandTests {
                 sessionID: "session-1",
                 request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
             )
-            await backend.yield(.completed(summary: "Succeeded.", result: "review text"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "review text"))
             _ = try await result
 
             let commands = await backend.recordedCommands()
@@ -424,15 +424,15 @@ struct CodexReviewStoreCommandTests {
                 request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
             )
             await backend.yield(.started(turnID: "turn-actual", reviewThreadID: "review-thread-1", model: "gpt-5.5"))
-            await backend.yield(.messageDelta("hello", itemID: "message-1"))
-            await backend.yield(.messageDelta(" world", itemID: "message-1"))
+            await backend.yield(.agentMessageDelta("hello", itemID: "message-1"))
+            await backend.yield(.agentMessageDelta(" world", itemID: "message-1"))
             await backend.yield(.logEntry(
                 kind: .reasoningSummary,
                 text: " with space",
                 groupID: "reasoning-1",
                 replacesGroup: false
             ))
-            await backend.yield(.completed(summary: "Succeeded.", result: "hello world"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "hello world"))
             let read = try await result
 
             #expect(read.core.run.turnID == "turn-1")
@@ -459,8 +459,8 @@ struct CodexReviewStoreCommandTests {
                 sessionID: "session-1",
                 request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
             )
-            await backend.yield(.messageDelta("first", itemID: "message-1"))
-            await backend.yield(.messageDelta("second", itemID: "message-2"))
+            await backend.yield(.agentMessageDelta("first", itemID: "message-1"))
+            await backend.yield(.agentMessageDelta("second", itemID: "message-2"))
             await backend.yield(.logEntry(
                 kind: .agentMessage,
                 text: "second",
@@ -468,7 +468,7 @@ struct CodexReviewStoreCommandTests {
                 replacesGroup: true,
                 metadata: .init(sourceType: "canonicalReviewResult")
             ))
-            await backend.yield(.completed(summary: "Succeeded.", result: "second"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "second"))
             let read = try await result
 
             #expect(read.core.output.lastAgentMessage == "second")
@@ -495,7 +495,7 @@ struct CodexReviewStoreCommandTests {
                 replacesGroup: true,
                 metadata: .init(sourceType: "exitedReviewMode")
             ))
-            await backend.yield(.completed(summary: "Succeeded.", result: "final review text"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "final review text"))
             let read = try await result
 
             #expect(read.core.output.lastAgentMessage == "final review text")
@@ -530,7 +530,7 @@ struct CodexReviewStoreCommandTests {
                 groupID: "reasoning-1",
                 replacesGroup: false
             ))
-            await backend.yield(.completed(summary: "Succeeded.", result: "Review completed."))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "Review completed."))
             let read = try await result
             let job = try #require(store.job(id: "job-1"))
 
@@ -824,7 +824,7 @@ struct CodexReviewStoreCommandTests {
                 sessionID: "session-1",
                 request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
             )
-            await backend.yield(.completed(summary: "Succeeded.", result: """
+            await backend.yield(.completedReview(summary: "Succeeded.", text: """
             [P2] Add parser tests — `Sources/Parser.swift:12`
 
             The final review parser should be covered at the model layer.
@@ -853,7 +853,7 @@ struct CodexReviewStoreCommandTests {
                 sessionID: "session-1",
                 request: .init(cwd: "/tmp/old-project", target: .baseBranch("main"))
             )
-            await backend.yield(.completed(summary: "Succeeded.", result: "first"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "first"))
             _ = try await first
             await backend.finishEvents()
 
@@ -861,7 +861,7 @@ struct CodexReviewStoreCommandTests {
                 sessionID: "session-1",
                 request: .init(cwd: "/tmp/new-project", target: .uncommittedChanges)
             )
-            await backend.yield(.completed(summary: "Succeeded.", result: "second"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "second"))
             _ = try await second
 
             #expect(store.orderedWorkspaces.map(\.cwd) == ["/tmp/new-project", "/tmp/old-project"])
@@ -884,7 +884,7 @@ struct CodexReviewStoreCommandTests {
                 sessionID: "session-1",
                 request: .init(cwd: "/tmp/new-project", target: .uncommittedChanges)
             )
-            await backend.yield(.completed(summary: "Succeeded.", result: "new"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "new"))
             _ = try await result
 
             #expect(store.orderedWorkspaces.map(\.cwd) == ["/tmp/new-project", "/tmp/old-project"])
@@ -901,7 +901,7 @@ struct CodexReviewStoreCommandTests {
                 sessionID: "session-1",
                 request: .init(cwd: "/tmp/project", target: .baseBranch("main"))
             )
-            await backend.yield(.completed(summary: "Succeeded.", result: "first"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "first"))
             _ = try await first
             await backend.finishEvents()
 
@@ -909,7 +909,7 @@ struct CodexReviewStoreCommandTests {
                 sessionID: "session-1",
                 request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
             )
-            await backend.yield(.completed(summary: "Succeeded.", result: "second"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "second"))
             _ = try await second
 
             #expect(store.orderedJobs(inWorkspace: "/tmp/project").map(\.targetSummary) == [
@@ -937,7 +937,7 @@ struct CodexReviewStoreCommandTests {
 
             #expect(try store.readReview(jobID: "job-1").elapsedSeconds == 12)
 
-            await backend.yield(.completed(summary: "Succeeded.", result: "review text"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "review text"))
             _ = try await result
         }
     }
@@ -966,7 +966,7 @@ struct CodexReviewStoreCommandTests {
                 sessionID: "session-1",
                 request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
             )
-            await backend.yield(.completed(summary: "Succeeded.", result: "new"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "new"))
             _ = try await result
 
             #expect(store.orderedJobs(inWorkspace: "/tmp/project").map(\.targetSummary).first == "Uncommitted changes")
@@ -1057,7 +1057,7 @@ struct CodexReviewStoreCommandTests {
 
     @Test(arguments: [
         (
-            CodexReviewBackendModel.Review.Event.completed(summary: "Done", result: "No findings."),
+            CodexReviewBackendModel.Review.Event.completedReview(summary: "Done", text: "No findings."),
             ReviewTerminalRecord.completed
         ),
         (.failed("Review failed."), .failed(message: "Review failed.")),
@@ -1137,7 +1137,7 @@ struct CodexReviewStoreCommandTests {
                 "attempt-1",
                 jobID: "job-1"
             ))
-            await backend.yield(.log("Review stream ready."))
+            await backend.yield(.logEntry(kind: .progress, text: "Review stream ready."))
             try #require(await StoreSnapshotProbe(store: store).waitUntilLogs(
                 jobID: "job-1",
                 matching: { $0.contains { $0.text == "Review stream ready." } }
@@ -1159,7 +1159,7 @@ struct CodexReviewStoreCommandTests {
 
             switch expectedTerminal {
             case .canonical(.completed):
-                await backend.yield(.completed(summary: "Done", result: "No findings."), for: active.run)
+                await backend.yield(.completedReview(summary: "Done", text: "No findings."), for: active.run)
             case .canonical(.failed(let message)):
                 await backend.yield(.failed(message), for: active.run)
             case .canonical(.interrupted):
@@ -1367,7 +1367,7 @@ struct CodexReviewStoreCommandTests {
             #expect(stillRunning.core.lifecycle.cancellation == nil)
 
             await backend.yield(
-                .completed(summary: "Succeeded.", result: "second review"),
+                .completedReview(summary: "Succeeded.", text: "second review"),
                 for: secondRun
             )
             let secondFinal = try await store.awaitReview(
@@ -1465,7 +1465,7 @@ struct CodexReviewStoreCommandTests {
             }
             #expect(attemptedRecovery == false)
 
-            await backend.yield(.completed(summary: "Succeeded.", result: "review text"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "review text"))
             let read = try await result
             #expect(read.core.lifecycle.status == .succeeded)
         }
@@ -1533,7 +1533,7 @@ struct CodexReviewStoreCommandTests {
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
             await backend.yield(
-                .completed(summary: "Succeeded.", result: "recovered review"),
+                .completedReview(summary: "Succeeded.", text: "recovered review"),
                 for: recoveredRun
             )
             let read = try await result
@@ -1659,7 +1659,7 @@ struct CodexReviewStoreCommandTests {
                 .seconds(60),
             ])
             await backend.yield(
-                .completed(summary: "Succeeded.", result: "recovered review"),
+                .completedReview(summary: "Succeeded.", text: "recovered review"),
                 for: runs[4]
             )
             let read = try await result
@@ -1756,7 +1756,7 @@ struct CodexReviewStoreCommandTests {
                 .seconds(15),
             ])
             await backend.yield(
-                .completed(summary: "Succeeded.", result: "recovered review"),
+                .completedReview(summary: "Succeeded.", text: "recovered review"),
                 for: runs[5]
             )
             let read = try await result
@@ -1818,7 +1818,7 @@ struct CodexReviewStoreCommandTests {
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
             await backend.yield(
-                .completed(summary: "Succeeded.", result: "recovered review"),
+                .completedReview(summary: "Succeeded.", text: "recovered review"),
                 for: recoveredRun
             )
             let read = try await result
@@ -1966,12 +1966,12 @@ struct CodexReviewStoreCommandTests {
             try await resolveTypedRecoveryDisposition(backend: backend, store: store)
             _ = try await running
 
-            await backend.yield(.message("completed review text"), for: initialRun)
-            await backend.yield(.completed(summary: "Succeeded.", result: nil), for: initialRun)
+            await backend.yield(.logEntry(kind: .agentMessage, text: "completed review text"), for: initialRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "Stale completion"), for: initialRun)
             networkMonitor.yield(.satisfied())
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
-            await backend.yield(.completed(summary: "Succeeded.", result: "recovered review"), for: recoveredRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "recovered review"), for: recoveredRun)
             let final = try await store.awaitReview(sessionID: "session-1", jobID: "job-1", timeout: .seconds(1))
 
             #expect(final.core.lifecycle.status == .succeeded)
@@ -2025,12 +2025,12 @@ struct CodexReviewStoreCommandTests {
                 store.job(id: "job-1")?.core.output.summary == "Network restored; restarting review."
             })
 
-            await backend.yield(.message("completed during settle"), for: initialRun)
-            await backend.yield(.completed(summary: "Succeeded.", result: nil), for: initialRun)
+            await backend.yield(.logEntry(kind: .agentMessage, text: "completed during settle"), for: initialRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "Stale completion"), for: initialRun)
             await settleGate.open()
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
-            await backend.yield(.completed(summary: "Succeeded.", result: "recovered review"), for: recoveredRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "recovered review"), for: recoveredRun)
             let read = try await result
 
             #expect(read.core.lifecycle.status == .succeeded)
@@ -2088,7 +2088,7 @@ struct CodexReviewStoreCommandTests {
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
 
-            await backend.yield(.completed(summary: "Succeeded.", result: "recovered review"), for: recoveredRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "recovered review"), for: recoveredRun)
             let read = try await result
 
             #expect(read.core.lifecycle.status == .succeeded)
@@ -2156,7 +2156,7 @@ struct CodexReviewStoreCommandTests {
             networkMonitor.yield(.satisfied())
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
-            await backend.yield(.completed(summary: "Succeeded.", result: "recovered review"), for: recoveredRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "recovered review"), for: recoveredRun)
 
             let final = try await store.awaitReview(sessionID: "session-1", jobID: "job-1", timeout: .seconds(1))
             let commandLogs = try #require(store.job(id: "job-1"))
@@ -2221,7 +2221,7 @@ struct CodexReviewStoreCommandTests {
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
 
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
-            await backend.yield(.completed(summary: "Succeeded.", result: "recovered review"), for: recoveredRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "recovered review"), for: recoveredRun)
             let read = try await result
 
             #expect(read.core.lifecycle.status == .succeeded)
@@ -2260,7 +2260,7 @@ struct CodexReviewStoreCommandTests {
 
             networkMonitor.yield(.init(status: .unsatisfied))
             try await resolveTypedRecoveryDisposition(backend: backend, store: store)
-            await backend.yield(.message("stale aborted output"), for: initialRun)
+            await backend.yield(.logEntry(kind: .agentMessage, text: "stale aborted output"), for: initialRun)
             await backend.yield(.cancelled("Network lost"), for: initialRun)
             networkMonitor.yield(.satisfied())
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
@@ -2272,7 +2272,7 @@ struct CodexReviewStoreCommandTests {
             })
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
 
-            await backend.yield(.completed(summary: "Succeeded.", result: "recovered review"), for: recoveredRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "recovered review"), for: recoveredRun)
             let read = try await result
 
             #expect(read.core.lifecycle.status == .succeeded)
@@ -2385,8 +2385,8 @@ struct CodexReviewStoreCommandTests {
             )
             try #require(await StoreSnapshotProbe(store: store).waitUntilJobStatus(.running, jobID: "job-1") != nil)
 
-            await backend.yield(.messageDelta("stale ", itemID: "message-1"), for: initialRun)
-            await backend.yield(.messageDelta("output", itemID: "message-1"), for: initialRun)
+            await backend.yield(.agentMessageDelta("stale ", itemID: "message-1"), for: initialRun)
+            await backend.yield(.agentMessageDelta("output", itemID: "message-1"), for: initialRun)
             try #require(await StoreSnapshotProbe(store: store).waitUntil(timeout: .seconds(2)) {
                 $0.job("job-1")?.lastAgentMessage == "stale output"
             } != nil)
@@ -2397,8 +2397,8 @@ struct CodexReviewStoreCommandTests {
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
 
-            await backend.yield(.messageDelta("fresh review", itemID: "message-1"), for: recoveredRun)
-            await backend.yield(.completed(summary: "Succeeded.", result: "fresh review"), for: recoveredRun)
+            await backend.yield(.agentMessageDelta("fresh review", itemID: "message-1"), for: recoveredRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "fresh review"), for: recoveredRun)
             let read = try await result
 
             #expect(read.core.lifecycle.status == .succeeded)
@@ -2446,8 +2446,8 @@ struct CodexReviewStoreCommandTests {
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
 
-            await backend.yield(.completed(summary: "Succeeded.", result: "stale review"), for: initialRun)
-            await backend.yield(.completed(summary: "Succeeded.", result: "recovered review"), for: recoveredRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "stale review"), for: initialRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "recovered review"), for: recoveredRun)
 
             let read = try await result
             #expect(read.core.lifecycle.status == .succeeded)
@@ -2495,7 +2495,7 @@ struct CodexReviewStoreCommandTests {
             await recoverGate.open()
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
 
-            await backend.yield(.completed(summary: "Succeeded.", result: "recovered review"), for: recoveredRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "recovered review"), for: recoveredRun)
             let read = try await result
 
             #expect(read.core.lifecycle.status == .succeeded)
@@ -2540,7 +2540,7 @@ struct CodexReviewStoreCommandTests {
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
 
-            await backend.yield(.completed(summary: "Succeeded.", result: "recovered review"), for: recoveredRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "recovered review"), for: recoveredRun)
             let read = try await result
 
             #expect(read.core.lifecycle.status == .succeeded)
@@ -3365,13 +3365,13 @@ struct CodexReviewStoreCommandTests {
 
             networkMonitor.yield(.init(status: .unsatisfied))
             try await resolveTypedRecoveryDisposition(backend: backend, store: store)
-            await backend.yield(.message("stale old attempt output"), for: initialRun)
-            await backend.yield(.completed(summary: "Succeeded.", result: nil), for: initialRun)
+            await backend.yield(.logEntry(kind: .agentMessage, text: "stale old attempt output"), for: initialRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "Stale completion"), for: initialRun)
 
             networkMonitor.yield(.satisfied())
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
-            await backend.yield(.completed(summary: "Succeeded.", result: "recovered review"), for: recoveredRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "recovered review"), for: recoveredRun)
             let read = try await result
 
             #expect(read.core.lifecycle.status == .succeeded)
@@ -3565,7 +3565,7 @@ struct CodexReviewStoreCommandTests {
             }
             #expect(try store.readReview(jobID: "job-1").cancellable)
 
-            await backend.yield(.completed(summary: "Succeeded.", result: "review text"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "review text"))
             _ = try await result
 
             let commands = await backend.recordedCommands()
@@ -3725,7 +3725,7 @@ struct CodexReviewStoreCommandTests {
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
 
-            await backend.yield(.completed(summary: "Succeeded.", result: "recovered review"), for: recoveredRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "recovered review"), for: recoveredRun)
             let read = try await result
 
             #expect(read.core.lifecycle.status == .succeeded)
@@ -3800,7 +3800,7 @@ struct CodexReviewStoreCommandTests {
                 sessionID: "session-1",
                 request: .init(cwd: "/tmp/project", target: .baseBranch("main"))
             )
-            await backend.yield(.log("Review stream ready."))
+            await backend.yield(.logEntry(kind: .progress, text: "Review stream ready."))
             try #require(await StoreSnapshotProbe(store: store).waitUntilLogs(
                 jobID: "job-1",
                 matching: { $0.contains { $0.text == "Review stream ready." } }
@@ -3878,7 +3878,7 @@ struct CodexReviewStoreCommandTests {
             #expect(store.reviewWorkerTasks["job-1"] != nil)
 
             await backend.yield(
-                .completed(summary: "Succeeded.", result: "natural review"),
+                .completedReview(summary: "Succeeded.", text: "natural review"),
                 for: run
             )
             let final = try await store.awaitReview(
@@ -3976,7 +3976,7 @@ struct CodexReviewStoreCommandTests {
             #expect(readAfterFailure.core.lifecycle.cancellation == nil)
             #expect(readAfterFailure.core.output.summary == "Failed to cancel review: Interrupt failed")
 
-            await backend.yield(.completed(summary: "Succeeded.", result: "review text"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "review text"))
             _ = try await result
         }
     }
@@ -4150,7 +4150,7 @@ struct CodexReviewStoreCommandTests {
             ) != nil)
             async let cancel = store.cancelReview(jobID: "job-1", cancellation: .mcpClient(message: "Stop"))
             try await backend.waitForInterruptReview(timeout: .seconds(2))
-            await backend.yield(.completed(summary: "Succeeded.", result: "natural review"))
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "natural review"))
             try #require(await StoreSnapshotProbe(store: store).waitUntilJobStatus(
                 .succeeded,
                 jobID: "job-1"
@@ -4234,7 +4234,7 @@ struct CodexReviewStoreCommandTests {
                 for: job
             )
             await backend.yield(.cancelled("Server stopped"))
-            await backend.yield(.completed(summary: "Late success", result: "late review"))
+            await backend.yield(.completedReview(summary: "Late success", text: "late review"))
             let read = try await result
 
             #expect(read.core.lifecycle.status == .failed)
@@ -4274,7 +4274,7 @@ struct CodexReviewStoreCommandTests {
             wrongRun.turnID = "wrong-turn"
 
             _ = store.handleReviewEvent(
-                .completed(summary: "Wrong", result: "wrong review"),
+                .completedReview(summary: "Wrong", text: "wrong review"),
                 job: job,
                 sourceRun: wrongRun,
                 currentRun: run
@@ -4282,7 +4282,7 @@ struct CodexReviewStoreCommandTests {
             #expect(job.core.lifecycle.status == .running)
             #expect(job.core.lifecycle.terminal == nil)
 
-            await backend.yield(.completed(summary: "Succeeded.", result: "canonical review"), for: run)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "canonical review"), for: run)
             let read = try await reviewTask.value
             #expect(read.core.lifecycle.status == .succeeded)
             #expect(read.core.output.lastAgentMessage == "canonical review")
@@ -4642,7 +4642,7 @@ struct CodexReviewStoreCommandTests {
                 sessionID: "session-1",
                 request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
             )
-            await backend.yield(.completed(summary: "Succeeded.", result: "review text"), for: secondRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: "review text"), for: secondRun)
             let read = try await result
 
             #expect(read.core.lifecycle.status == .succeeded)

@@ -105,16 +105,11 @@ struct CurrentV2ReviewTerminalReducer: Sendable {
     }
 
     private let identity: CurrentV2ReviewAttemptIdentity
-    private let outputStrategy: ReviewTerminalOutputStrategy
     private var receipts: [ReviewStableLifecycleReceipt.Key: ReviewStableLifecycleReceipt.Fingerprint] = [:]
     private var reviewMarker: ReviewMarker?
 
-    init(
-        identity: CurrentV2ReviewAttemptIdentity,
-        outputStrategy: ReviewTerminalOutputStrategy = .currentV2
-    ) {
+    init(identity: CurrentV2ReviewAttemptIdentity) {
         self.identity = identity
-        self.outputStrategy = outputStrategy
     }
 
     mutating func ingest(
@@ -218,48 +213,45 @@ struct CurrentV2ReviewTerminalReducer: Sendable {
         from turn: TerminalPayload.Turn,
         agentMessagePhasesByItemID: [String: ReviewAgentMessagePhase]
     ) throws -> ReviewFinalResult {
-        switch outputStrategy {
-        case .currentV2:
-            if let reviewMarker {
-                let companionItemIDs: Set<String>
-                if turn.itemsView == .summary,
-                   turn.items.count == 1,
-                   let item = turn.items.first,
-                   item.type == "agentMessage",
-                   item.delivery == nil,
-                   effectivePhase(
-                       for: item,
-                       agentMessagePhasesByItemID: agentMessagePhasesByItemID
-                   ) != .commentary,
-                   item.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
-                    companionItemIDs = [item.id]
-                } else {
-                    companionItemIDs = []
-                }
-                return try ReviewFinalResult(
-                    validating: reviewMarker.review,
-                    source: .exitedReviewMode(itemID: reviewMarker.itemID),
-                    suppressedAgentMessageItemIDs: companionItemIDs
-                )
-            }
-            guard turn.itemsView == .summary,
-                  turn.items.count == 1,
-                  let item = turn.items.first,
-                  item.type == "agentMessage",
-                  item.delivery == nil,
-                  effectivePhase(
-                    for: item,
-                    agentMessagePhasesByItemID: agentMessagePhasesByItemID
-                  ) != .commentary,
-                  let text = item.text
-            else {
-                throw ReviewIngestionError.missingFinalReview
+        if let reviewMarker {
+            let companionItemIDs: Set<String>
+            if turn.itemsView == .summary,
+               turn.items.count == 1,
+               let item = turn.items.first,
+               item.type == "agentMessage",
+               item.delivery == nil,
+               effectivePhase(
+                   for: item,
+                   agentMessagePhasesByItemID: agentMessagePhasesByItemID
+               ) != .commentary,
+               item.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                companionItemIDs = [item.id]
+            } else {
+                companionItemIDs = []
             }
             return try ReviewFinalResult(
-                validating: text,
-                source: .turnSummary(itemID: item.id)
+                validating: reviewMarker.review,
+                source: .exitedReviewMode(itemID: reviewMarker.itemID),
+                suppressedAgentMessageItemIDs: companionItemIDs
             )
         }
+        guard turn.itemsView == .summary,
+              turn.items.count == 1,
+              let item = turn.items.first,
+              item.type == "agentMessage",
+              item.delivery == nil,
+              effectivePhase(
+                for: item,
+                agentMessagePhasesByItemID: agentMessagePhasesByItemID
+              ) != .commentary,
+              let text = item.text
+        else {
+            throw ReviewIngestionError.missingFinalReview
+        }
+        return try ReviewFinalResult(
+            validating: text,
+            source: .turnSummary(itemID: item.id)
+        )
     }
 
     private func effectivePhase(

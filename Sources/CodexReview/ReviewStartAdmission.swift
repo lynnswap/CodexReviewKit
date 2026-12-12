@@ -274,7 +274,6 @@ package actor ReviewStartAdmission {
         case preserveOutcomeUnknown
     }
 
-    private let outcomeUnknownIsCallerOwned: Bool
     private var phase: Phase = .preparingThread(.notSent)
     private var requestedCancellation: ReviewCancellation?
     private var effectiveCancellationRequestReceipt: ReviewCancellationRequestReceipt?
@@ -285,17 +284,7 @@ package actor ReviewStartAdmission {
     private var recoveryTask: Task<ReviewRecoveryDisposition, any Error>?
     private var activeTerminalWaiters: [CheckedContinuation<ReviewInterruptTerminal, Never>] = []
 
-    package init() {
-        outcomeUnknownIsCallerOwned = true
-    }
-
-    private init(outcomeUnknownIsCallerOwned: Bool) {
-        self.outcomeUnknownIsCallerOwned = outcomeUnknownIsCallerOwned
-    }
-
-    package static func compatibility() -> ReviewStartAdmission {
-        .init(outcomeUnknownIsCallerOwned: false)
-    }
+    package init() {}
 
     package func recordCancellation(_ cancellation: ReviewCancellation) {
         guard requestedCancellation == nil else {
@@ -937,8 +926,7 @@ package actor ReviewStartAdmission {
     package func failedReviewStartDisposition(
         for preparedRun: CodexReviewBackendModel.Review.Run
     ) -> FailedReviewStartDisposition {
-        guard outcomeUnknownIsCallerOwned,
-              case .startingReview(let currentRun, .outcomeUnknown) = phase,
+        guard case .startingReview(let currentRun, .outcomeUnknown) = phase,
               currentRun == preparedRun
         else {
             return .cleanup

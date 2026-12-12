@@ -158,7 +158,7 @@ struct ReviewStartAdmissionTests {
         #expect(await admission.currentPhase() == .preparingThread(.outcomeUnknown))
     }
 
-    @Test func failedStartDispositionAtomicallyCombinesOwnershipAndCurrentPhase() async throws {
+    @Test func failedStartPreservesOnlyAnUnresolvedDispatch() async throws {
         let shared = ReviewStartAdmission()
         try await shared.admitThreadStartDispatch()
         try await shared.recordPreparedThread(provisionalRun)
@@ -168,11 +168,6 @@ struct ReviewStartAdmissionTests {
         try await shared.recordConnectionTerminal(.connection("Connection ended"))
         #expect(await shared.failedReviewStartDisposition(for: provisionalRun) == .cleanup)
 
-        let compatibility = ReviewStartAdmission.compatibility()
-        try await compatibility.admitThreadStartDispatch()
-        try await compatibility.recordPreparedThread(provisionalRun)
-        try await compatibility.admitReviewStartDispatch(for: provisionalRun)
-        #expect(await compatibility.failedReviewStartDisposition(for: provisionalRun) == .cleanup)
     }
 }
 

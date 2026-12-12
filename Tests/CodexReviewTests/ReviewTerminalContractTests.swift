@@ -80,7 +80,7 @@ struct ReviewTerminalContractTests {
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
         )
         await backend.waitForStartReview()
-        await backend.yield(.completed(summary: "Succeeded.", result: "No findings."))
+        await backend.yield(.completedReview(summary: "Succeeded.", text: "No findings."))
 
         let result = try await started
         #expect(result.core.lifecycle.status == .succeeded)
@@ -121,14 +121,12 @@ struct ReviewTerminalContractTests {
             replacesGroup: true,
             metadata: .init(sourceType: "exitedReviewMode")
         ))
-        await backend.yield(.logEntry(
-            kind: .agentMessage,
-            text: "",
-            groupID: "assistant-final",
-            replacesGroup: true,
-            metadata: .init(sourceType: "suppressedFinalReviewCompanion")
-        ))
-        await backend.yield(.completed(summary: "Succeeded.", result: "No findings."))
+        let final = try ReviewFinalResult(
+            validating: "No findings.",
+            source: .exitedReviewMode(itemID: "review-result"),
+            suppressedAgentMessageItemIDs: ["assistant-final"]
+        )
+        await backend.yield(.completed(summary: "Succeeded.", result: final))
 
         let result = try await started
         let visibleAgentRows = result.logs.filter { $0.kind == .agentMessage }
@@ -144,15 +142,9 @@ struct ReviewTerminalContractTests {
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
         )
         await backend.waitForStartReview()
-        await backend.yield(.messageDelta("No findings.", itemID: "assistant-final"))
-        await backend.yield(.logEntry(
-            kind: .agentMessage,
-            text: "No findings.",
-            groupID: "assistant-final",
-            replacesGroup: true,
-            metadata: .init(sourceType: "canonicalReviewResult")
-        ))
-        await backend.yield(.completed(summary: "Succeeded.", result: "No findings."))
+        await backend.yield(.agentMessageDelta("No findings.", itemID: "assistant-final"))
+        let final = try ReviewFinalResult(validating: "No findings.", source: .turnSummary(itemID: "assistant-final"))
+        await backend.yield(.completed(summary: "Succeeded.", result: final))
 
         let result = try await started
         let visibleFinalRows = result.logs.filter { $0.kind == .agentMessage }
@@ -161,15 +153,15 @@ struct ReviewTerminalContractTests {
         #expect(visibleFinalRows.first?.text == "No findings.")
     }
 
-    @Test func completedWithoutExplicitResultFailsInsteadOfUsingLastMessageOrEOF() async throws {
+    @Test func missingFinalReviewFailureDoesNotUseLastMessage() async throws {
         let (store, backend) = makeStore()
         async let started = store.startReview(
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
         )
         await backend.waitForStartReview()
-        await backend.yield(.message("arbitrary last message"))
-        await backend.yield(.completed(summary: "Succeeded.", result: nil))
+        await backend.yield(.logEntry(kind: .agentMessage, text: "arbitrary last message"))
+        await backend.yield(.failed(ReviewIngestionError.missingFinalReview.localizedDescription))
 
         let result = try await started
         #expect(result.core.lifecycle.status == .failed)

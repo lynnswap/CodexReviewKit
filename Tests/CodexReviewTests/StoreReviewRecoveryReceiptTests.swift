@@ -162,7 +162,7 @@ struct StoreReviewRecoveryReceiptTests {
             return staged
         }
         let promotion = try finishing.joinOwnedOperation()
-        await staged.attempt.events.append(.message("mailbox continuity"))
+        await staged.attempt.events.append(.logEntry(kind: .agentMessage, text: "mailbox continuity"))
         await stageGate.open()
         _ = try await promotion.value
         #expect(throws: ReviewAttemptContractFailure.self) { try finishing.finishCommitted() }
@@ -184,7 +184,7 @@ struct StoreReviewRecoveryReceiptTests {
             admission: admission,
             workerAdmission: source.workerAdmission
         )) == false)
-        #expect(try await active.attempt.events.next() == .message("mailbox continuity"))
+        #expect(try await active.attempt.events.next() == .logEntry(kind: .agentMessage, text: "mailbox continuity"))
         #expect(throws: ReviewAttemptContractFailure.self) { try finishing.finishCommitted() }
 
         let cancellationRun = CodexReviewBackendModel.Review.Run(

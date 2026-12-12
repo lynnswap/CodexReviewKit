@@ -30,10 +30,6 @@ public enum ReviewTerminalRecord: Codable, Sendable, Hashable {
     }
 }
 
-package enum ReviewTerminalOutputStrategy: Sendable {
-    case currentV2
-}
-
 package struct ReviewFinalResult: Equatable, Sendable {
     package enum Source: Equatable, Sendable {
         case exitedReviewMode(itemID: String)
@@ -52,9 +48,9 @@ package struct ReviewFinalResult: Equatable, Sendable {
 
     package static let maximumUTF8Bytes = 256 * 1024
 
-    package var text: String
-    package var source: Source
-    package var suppressedAgentMessageItemIDs: Set<String>
+    package let text: String
+    package let source: Source
+    package let suppressedAgentMessageItemIDs: Set<String>
 
     package init(
         validating text: String,
