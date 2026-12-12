@@ -214,21 +214,27 @@ struct RecoveryToken: Equatable, Sendable {
 package extension CodexReviewBackendModel.Review {
 enum Event: Equatable, Sendable {
     case started(turnID: String, reviewThreadID: String?, model: String?)
-    case message(String)
-    case messageDelta(String, itemID: String)
-    case agentMessageDelta(String, itemID: String, phase: ReviewAgentMessagePhase?)
-    case log(String)
+    case agentMessageDelta(String, itemID: String, phase: ReviewAgentMessagePhase? = nil)
     case logEntry(
         kind: ReviewLogEntry.Kind,
         text: String,
-        groupID: String?,
-        replacesGroup: Bool,
+        groupID: String? = nil,
+        replacesGroup: Bool = false,
         metadata: ReviewLogEntry.Metadata? = nil,
         audience: ReviewLogEntry.Audience = .product
     )
-    case completed(summary: String, result: String?)
+    case completed(summary: String, result: ReviewFinalResult)
     case failed(String?)
     case cancelled(String?)
+
+    package var terminal: ReviewTerminalRecord? {
+        switch self {
+        case .completed: .completed
+        case .failed(let message): .failed(message: message)
+        case .cancelled(let message): .interrupted(.server(message: message?.nilIfEmpty))
+        case .started, .agentMessageDelta, .logEntry: nil
+        }
+    }
 }
 }
 

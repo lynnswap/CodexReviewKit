@@ -2662,7 +2662,7 @@ private actor AppServerReviewEventSession {
         if emittedCanonicalStart == false,
            notification.envelope.turnID != nil,
            (notification.method == "turn/started"
-            || decoded.events.contains(where: { $0.isTerminal == false })) {
+            || decoded.events.contains(where: { $0.terminal == nil })) {
             emittedCanonicalStart = true
             if await emit(
                 .started(
@@ -3071,40 +3071,14 @@ private actor AppServerReviewEventSession {
         }
         noteEmission(event)
         recordReviewEvent(event)
-        return event.isTerminal
+        return event.terminal != nil
     }
 
     private func emitTerminal(_ terminal: ReviewAttemptTerminal) async {
         let event: CodexReviewBackendModel.Review.Event
         switch terminal {
         case .completed(let result):
-            for itemID in result.suppressedAgentMessageItemIDs.sorted() {
-                _ = await emit(
-                    .logEntry(
-                        kind: .agentMessage,
-                        text: "",
-                        groupID: itemID,
-                        replacesGroup: true,
-                        metadata: .init(sourceType: "suppressedFinalReviewCompanion")
-                    )
-                )
-            }
-            if case .turnSummary(let itemID) = result.source {
-                _ = await emit(
-                    .logEntry(
-                        kind: .agentMessage,
-                        text: result.text,
-                        groupID: itemID,
-                        replacesGroup: true,
-                        metadata: .init(
-                            sourceType: "canonicalReviewResult",
-                            detail: ReviewAgentMessagePhase.finalAnswer.rawValue,
-                            itemID: itemID
-                        )
-                    )
-                )
-            }
-            event = .completed(summary: "Succeeded.", result: result.text)
+            event = .completed(summary: "Succeeded.", result: result)
         case .interrupted(let message):
             event = .cancelled(message)
         case .failed(let message):
@@ -3205,7 +3179,7 @@ private actor AppServerReviewEventSession {
             appServerBackendLogger.debug(
                 "Review event session finished for \(self.run.threadID, privacy: .public): emitted=\(self.metrics.emitted, privacy: .public) buffered=\(self.metrics.buffered, privacy: .public) ignored=\(self.metrics.ignored, privacy: .public) timeoutWarnings=\(self.metrics.commandTimeoutWarnings, privacy: .public)"
             )
-        case .message, .messageDelta, .agentMessageDelta, .log, .logEntry:
+        case .agentMessageDelta, .logEntry:
             break
         }
     }
@@ -3223,7 +3197,7 @@ private actor AppServerReviewEventSession {
         if metrics.firstEventLatencyMs == nil {
             metrics.firstEventLatencyMs = Self.durationMs(from: createdAt, to: Date())
         }
-        if event.isTerminal {
+        if event.terminal != nil {
             metrics.terminalLatencyMs = Self.durationMs(from: createdAt, to: Date())
         }
         if Self.isCommandTimeoutWarning(event) {
@@ -3267,15 +3241,6 @@ private actor AppServerReviewEventSession {
 }
 
 private extension CodexReviewBackendModel.Review.Event {
-    var isTerminal: Bool {
-        switch self {
-        case .completed, .failed, .cancelled:
-            true
-        case .started, .message, .messageDelta, .agentMessageDelta, .log, .logEntry:
-            false
-        }
-    }
-
     var activeCommandTerminalStatus: String? {
         switch self {
         case .completed:
@@ -3284,7 +3249,7 @@ private extension CodexReviewBackendModel.Review.Event {
             return "failed"
         case .cancelled:
             return "canceled"
-        case .started, .message, .messageDelta, .agentMessageDelta, .log, .logEntry:
+        case .started, .agentMessageDelta, .logEntry:
             return nil
         }
     }

@@ -51,11 +51,11 @@ struct CodexReviewStoreHistoryTests {
         let other = try #require(store.jobs.first { $0.id != awaitedID })
         let otherRun = try #require(runs.first { $0.threadID == other.core.run.threadID })
         let awaitedRun = try #require(runs.first { $0.threadID == store.job(id: awaitedID)?.core.run.threadID })
-        await backend.yield(.completed(summary: "Done", result: "No findings."), for: otherRun)
+        await backend.yield(.completedReview(summary: "Done", text: "No findings."), for: otherRun)
         try #require(await waitUntil { other.isTerminal && store.reviewWorkerTasks[other.id] == nil })
         await store.deleteReviewHistory(withIDs: [other.id])
         #expect(store.job(id: other.id) == nil)
-        await backend.yield(.completed(summary: "Done", result: "No findings."), for: awaitedRun)
+        await backend.yield(.completedReview(summary: "Done", text: "No findings."), for: awaitedRun)
         try await update.value
         #expect(installs == 1)
         await store.stop()
@@ -87,7 +87,7 @@ struct CodexReviewStoreHistoryTests {
         await installRelease.open()
         try await update.value
         try await backend.waitForStartReview(timeout: .seconds(2))
-        await backend.yield(.completed(summary: "Done", result: "No findings."))
+        await backend.yield(.completedReview(summary: "Done", text: "No findings."))
         #expect(try await store.awaitReview(sessionID: "client", jobID: queued.jobID).core.lifecycle.status == .succeeded)
         await store.stop()
     }
@@ -272,7 +272,7 @@ struct CodexReviewStoreHistoryTests {
         #expect(startedRecord.target == .commit(sha: "abc123", title: "Persist me"))
         #expect(try #require(startedRecord.startedAt).timeIntervalSince1970 > 0)
 
-        await backend.yield(.completed(summary: "Done", result: "No findings."))
+        await backend.yield(.completedReview(summary: "Done", text: "No findings."))
         #expect(try await review.value.core.lifecycle.status == .succeeded)
         let terminalRecord = try #require(await history.terminalRecords().first)
         #expect(terminalRecord.canonicalReview == "No findings.")
@@ -372,7 +372,7 @@ struct CodexReviewStoreHistoryTests {
             )
         }
         await backend.waitForStartReview()
-        await backend.yield(.completed(summary: "Done", result: "No findings."))
+        await backend.yield(.completedReview(summary: "Done", text: "No findings."))
         _ = try await firstReview.value
 
         let workspace = try #require(store.workspace(cwd: workspaceURL.path))
@@ -417,7 +417,7 @@ struct CodexReviewStoreHistoryTests {
         #expect(workspace.metadata?.repositoryIdentity == "git-common:\(commonDirURL.path)")
 
         await backend.yield(
-            .completed(summary: "Done", result: "No findings."),
+            .completedReview(summary: "Done", text: "No findings."),
             for: secondRun
         )
         _ = try await secondReview.value
@@ -676,7 +676,7 @@ struct CodexReviewStoreHistoryTests {
         }
         #expect(dispatchedRequests.map(\.model) == [capturedModel])
 
-        await backend.yield(.completed(summary: "Done", result: "No findings."))
+        await backend.yield(.completedReview(summary: "Done", text: "No findings."))
         _ = try await store.awaitReview(
             sessionID: "session-1",
             jobID: running.jobID
@@ -776,7 +776,7 @@ struct CodexReviewStoreHistoryTests {
             if case .startReview = $0 { true } else { false }
         })
 
-        await backend.yield(.completed(summary: "Done", result: "No findings."))
+        await backend.yield(.completedReview(summary: "Done", text: "No findings."))
         _ = try await store.awaitReview(
             sessionID: "session-1",
             jobID: running.jobID
@@ -804,7 +804,7 @@ struct CodexReviewStoreHistoryTests {
             )
         }
         await backend.waitForStartReview()
-        await backend.yield(.message("partial assistant output"))
+        await backend.yield(.logEntry(kind: .agentMessage, text: "partial assistant output"))
         await backend.yield(.failed("review failed"))
         try await entered.wait(timeout: .seconds(2), operation: "history persistence operation")
 
@@ -837,7 +837,7 @@ struct CodexReviewStoreHistoryTests {
             )
         }
         await backend.waitForStartReview()
-        await backend.yield(.completed(summary: "Done", result: "No findings."))
+        await backend.yield(.completedReview(summary: "Done", text: "No findings."))
 
         let result = try await review.value
         #expect(result.core.lifecycle.status == .succeeded)
@@ -920,7 +920,7 @@ struct CodexReviewStoreHistoryTests {
             return result
         }
 
-        await backend.yield(.completed(summary: "Done", result: "No findings."))
+        await backend.yield(.completedReview(summary: "Done", text: "No findings."))
         try await entered.wait(timeout: .seconds(2), operation: "history persistence operation")
         #expect(await completion.isComplete() == false)
 
@@ -949,7 +949,7 @@ struct CodexReviewStoreHistoryTests {
             waitTimeout: .zero
         )
         await backend.waitForStartReview()
-        await backend.yield(.completed(summary: "Done", result: "No findings."))
+        await backend.yield(.completedReview(summary: "Done", text: "No findings."))
         try await entered.wait(timeout: .seconds(2), operation: "history persistence operation")
 
         let awaiting = Task { @MainActor in
@@ -1008,7 +1008,7 @@ struct CodexReviewStoreHistoryTests {
         }
         await backend.waitForStartReview()
 
-        await backend.yield(.completed(summary: "Done", result: "No findings."))
+        await backend.yield(.completedReview(summary: "Done", text: "No findings."))
         try await terminalWriteEntered.wait(
             timeout: .seconds(2),
             operation: "start terminal history write"
@@ -1076,7 +1076,7 @@ struct CodexReviewStoreHistoryTests {
             store.reviewTerminalWaiters[running.jobID]?.first?.timeoutTask
         )
 
-        await backend.yield(.completed(summary: "Done", result: "No findings."))
+        await backend.yield(.completedReview(summary: "Done", text: "No findings."))
         try await terminalWriteEntered.wait(
             timeout: .seconds(2),
             operation: "cancelled terminal history write"
@@ -1140,7 +1140,7 @@ struct CodexReviewStoreHistoryTests {
         #expect(cancelledSnapshot.core.lifecycle.status == .running)
         #expect(store.reviewTerminalWaiters[running.jobID] == nil)
 
-        await backend.yield(.completed(summary: "Done", result: "No findings."))
+        await backend.yield(.completedReview(summary: "Done", text: "No findings."))
         _ = try await store.awaitReview(
             sessionID: "session-1",
             jobID: running.jobID
@@ -1166,7 +1166,7 @@ struct CodexReviewStoreHistoryTests {
             waitTimeout: .zero
         )
         await backend.waitForStartReview()
-        await backend.yield(.completed(summary: "Done", result: "No findings."))
+        await backend.yield(.completedReview(summary: "Done", text: "No findings."))
         try await entered.wait(timeout: .seconds(2), operation: "history persistence operation")
 
         let detach = Task { @MainActor in
@@ -1218,7 +1218,7 @@ struct CodexReviewStoreHistoryTests {
             )
         }
         await backend.waitForStartReview()
-        await backend.yield(.completed(summary: "New", result: "New result"))
+        await backend.yield(.completedReview(summary: "New", text: "New result"))
         _ = try await review.value
 
         #expect(store.job(id: old.id) == nil)
@@ -1252,7 +1252,7 @@ struct CodexReviewStoreHistoryTests {
         try #require(await waitForHistoryTestCondition { store.reviewAttemptOwnerships[first.jobID]?.run != nil })
         let firstRun = try #require(store.reviewAttemptOwnerships[first.jobID]?.run)
         await backend.yield(
-            .completed(summary: "First", result: "First result"),
+            .completedReview(summary: "First", text: "First result"),
             for: firstRun
         )
         try #require(await waitForHistoryTestCondition {
@@ -1291,7 +1291,7 @@ struct CodexReviewStoreHistoryTests {
             store.reviewAttemptOwnerships[second.jobID]?.run == secondRun
         })
         await backend.yield(
-            .completed(summary: "Second", result: "Second result"),
+            .completedReview(summary: "Second", text: "Second result"),
             for: secondRun
         )
         try #require(await waitForHistoryTestCondition {
@@ -1336,7 +1336,7 @@ struct CodexReviewStoreHistoryTests {
         try #require(await waitForHistoryTestCondition { store.reviewAttemptOwnerships[first.jobID]?.run != nil })
         let firstRun = try #require(store.reviewAttemptOwnerships[first.jobID]?.run)
         await backend.yield(
-            .completed(summary: "First", result: "First result"),
+            .completedReview(summary: "First", text: "First result"),
             for: firstRun
         )
         _ = try await store.awaitReview(sessionID: "session-1", jobID: first.jobID)
@@ -1361,7 +1361,7 @@ struct CodexReviewStoreHistoryTests {
             store.reviewAttemptOwnerships[second.jobID]?.run == secondRun
         })
         await backend.yield(
-            .completed(summary: "Second", result: "Second result"),
+            .completedReview(summary: "Second", text: "Second result"),
             for: secondRun
         )
         try #require(await waitForHistoryTestCondition {
@@ -1475,7 +1475,7 @@ struct CodexReviewStoreHistoryTests {
         #expect(store.job(id: active.jobID)?.isTerminal == false)
         #expect(await history.mutationOperations() == ["started"])
 
-        await backend.yield(.completed(summary: "Done", result: "No findings."))
+        await backend.yield(.completedReview(summary: "Done", text: "No findings."))
         _ = try await store.awaitReview(sessionID: "session-1", jobID: active.jobID)
     }
 
@@ -1512,7 +1512,7 @@ struct CodexReviewStoreHistoryTests {
         #expect(store.job(id: running.jobID)?.isTerminal == false)
         #expect(await history.deleteAllCallCount() == 1)
 
-        await backend.yield(.completed(summary: "Done", result: "No findings."))
+        await backend.yield(.completedReview(summary: "Done", text: "No findings."))
         _ = try await store.awaitReview(
             sessionID: "session-1",
             jobID: running.jobID
@@ -1888,7 +1888,7 @@ struct CodexReviewStoreHistoryTests {
             await store.reorderWorkspaces(cwds: [old.cwd], toIndex: 0)
         }
         try await orderingEntered.wait(timeout: .seconds(2), operation: "history ordering write")
-        await backend.yield(.completed(summary: "Done", result: "No findings."))
+        await backend.yield(.completedReview(summary: "Done", text: "No findings."))
         try #require(await waitForHistoryTestCondition {
             store.historyTerminalReceipts[live.jobID] != nil
         })

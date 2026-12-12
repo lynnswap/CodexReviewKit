@@ -854,37 +854,6 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
-    @Test func liveCompatibilityOutcomeUnknownStartDoesNotRetainLowerCleanupRoute() async throws {
-        let transport = FakeJSONRPCTransport()
-        try await enqueueRuntimeStartResponses(transport)
-        try await transport.enqueue(
-            AppServerAPI.Thread.Start.Response(threadID: "compatibility-thread", model: "gpt-5"),
-            for: "thread/start"
-        )
-        await transport.enqueueCancellation(for: "turn/start")
-        try await enqueueReviewCleanupResponses(transport)
-        let store = CodexReviewStore.makeLiveStoreForTesting(
-            environment: ["HOME": try temporaryHome().path],
-            webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
-            transport: transport
-        )
-        await store.start()
-
-        await #expect(throws: CancellationError.self) {
-            try await store.backend.startReview(
-                makeLiveRouteReviewStartRequest(jobID: "job-compatibility"),
-                admission: .compatibility()
-            )
-        }
-
-        #expect(store.liveReviewAttemptRouteCountForTesting == 0)
-        let methods = await transport.recordedRequests().map(\.method)
-        #expect(methods.filter { $0 == "thread/backgroundTerminals/clean" }.count == 1)
-        #expect(methods.filter { $0 == "thread/unsubscribe" }.count == 1)
-        #expect(methods.filter { $0 == "thread/delete" }.count == 1)
-        await store.stop()
-    }
-
     @Test func liveTypedRecoveryPreparationRetainsOnlyItsExactSourceRoute() async throws {
         let source = FakeJSONRPCTransport()
         let replacement = FakeJSONRPCTransport()

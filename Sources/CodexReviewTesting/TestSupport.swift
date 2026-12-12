@@ -215,6 +215,21 @@ private func withFakeBackendTimeout(
     }
 }
 
+package extension CodexReviewBackendModel.Review.Event {
+    static func completedReview(summary: String, text: String) -> Self {
+        do {
+            return .completed(summary: summary, result: try ReviewFinalResult(validating: text, source: .backendProvided))
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    var finalReview: ReviewFinalResult? {
+        guard case .completed(_, let result) = self else { return nil }
+        return result
+    }
+}
+
 package actor FakeCodexReviewBackend: CodexReviewBackend {
     package enum Command: Equatable, Sendable {
         case readSettings

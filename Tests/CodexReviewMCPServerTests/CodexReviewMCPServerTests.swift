@@ -35,7 +35,7 @@ struct CodexReviewMCPServerTests {
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
             waitTimeout: nil
         ))
-        await backend.yield(.completed(summary: "Done", result: "review"))
+        await backend.yield(.completedReview(summary: "Done", text: "review"))
         let resolved = try await response
 
         guard case .reviewRead(let read) = resolved else {

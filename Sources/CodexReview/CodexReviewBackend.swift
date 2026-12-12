@@ -54,14 +54,6 @@ package enum ReviewRuntimeCloseFailure: LocalizedError, Equatable, Sendable {
 }
 
 package extension CodexReviewBackend {
-    func startReview(
-        _ request: CodexReviewBackendModel.Review.Start
-    ) async throws -> BackendReviewAttempt {
-        // Legacy callers cannot retain an unresolved admission after this call returns.
-        // Remove this compatibility ownership once Store publishes one shared admission.
-        try await startReview(request, admission: ReviewStartAdmission.compatibility())
-    }
-
     func prepareReviewRecovery(
         _: ReviewRecoveryCandidate
     ) async throws -> ReviewRecoveryHandoff {
@@ -120,7 +112,7 @@ package actor BackendReviewEventMailbox {
         case .cancelled:
             throw CancellationError()
         case .failed(let failure):
-            throw BackendReviewEventMailboxError(failure: failure)
+            throw failure
         }
     }
 
@@ -135,7 +127,7 @@ package actor BackendReviewEventMailbox {
         } else {
             bufferedEvents.append(event)
         }
-        if Self.isTerminal(event) {
+        if event.terminal != nil {
             terminal = .finished
             resumeWaitersForTerminal()
         }
@@ -252,31 +244,6 @@ package actor BackendReviewEventMailbox {
         case .failed(let failure):
             return .failed(failure)
         }
-    }
-
-    private static func isTerminal(_ event: CodexReviewBackendModel.Review.Event) -> Bool {
-        switch event {
-        case .completed, .failed, .cancelled:
-            return true
-        case .started, .message, .messageDelta, .agentMessageDelta, .log, .logEntry:
-            return false
-        }
-    }
-}
-
-package struct BackendReviewEventMailboxError: LocalizedError, Sendable {
-    package var failure: ReviewAttemptStreamFailure
-
-    package init(message: String) {
-        self.failure = .workerContract(.init(message: message))
-    }
-
-    package init(failure: ReviewAttemptStreamFailure) {
-        self.failure = failure
-    }
-
-    package var errorDescription: String? {
-        failure.localizedDescription
     }
 }
 

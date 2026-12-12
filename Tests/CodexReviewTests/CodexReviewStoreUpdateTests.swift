@@ -36,7 +36,7 @@ struct CodexReviewStoreUpdateTests {
         }
         try #require(await waitUntil { store.jobs.contains { $0.cwd == "/tmp/queued" } })
         let queuedID = try #require(store.jobs.first { $0.cwd == "/tmp/queued" }?.id)
-        await reviews.yield(.completed(summary: "Done", result: "No findings."))
+        await reviews.yield(.completedReview(summary: "Done", text: "No findings."))
         await reviews.waitForCleanupReview()
         #expect(installations == 0)
         #expect(originalRuntime.closePurposes.isEmpty)
@@ -57,7 +57,7 @@ struct CodexReviewStoreUpdateTests {
         #expect(mcp.preparedServers.count == 1)
         #expect(mcp.activatedServers.count == 1)
         try #require(await waitUntil { store.job(id: queuedID)?.core.run.threadID != nil })
-        await reviews.yield(.completed(summary: "Done", result: "No findings."))
+        await reviews.yield(.completedReview(summary: "Done", text: "No findings."))
         #expect(try await queued.value.jobID == queuedID)
         #expect(store.codexUpdateState == .idle)
         await store.stop()
@@ -80,7 +80,7 @@ struct CodexReviewStoreUpdateTests {
         #expect(store.codexUpdateState == .failed("install failed"))
         let id = try #require(queuedID)
         try #require(await waitUntil { store.job(id: id)?.core.run.threadID != nil })
-        await reviews.yield(.completed(summary: "Done", result: "No findings."))
+        await reviews.yield(.completedReview(summary: "Done", text: "No findings."))
         #expect(try await store.awaitReview(sessionID: "client", jobID: id).core.lifecycle.status == .succeeded)
         await store.stop()
     }
@@ -108,7 +108,7 @@ struct CodexReviewStoreUpdateTests {
         #expect(store.serverState == .running)
         #expect(installs == 1)
         try #require(await waitUntil { store.job(id: id)?.core.run.threadID != nil })
-        await reviews.yield(.completed(summary: "Done", result: "No findings."))
+        await reviews.yield(.completedReview(summary: "Done", text: "No findings."))
         #expect(try await store.awaitReview(sessionID: "client", jobID: id).core.lifecycle.status == .succeeded)
         await store.stop()
     }
@@ -482,7 +482,7 @@ struct CodexReviewStoreUpdateTests {
         #expect(store.serverState == .running)
         #expect(runtime.closePurposes == [.restartSameAccount])
         try await reviews.waitForStartReview(timeout: .seconds(2))
-        await reviews.yield(.completed(summary: "Done", result: "No findings."))
+        await reviews.yield(.completedReview(summary: "Done", text: "No findings."))
         #expect(try await store.awaitReview(sessionID: "owner", jobID: id).core.lifecycle.status == .succeeded)
         await store.stop()
     }

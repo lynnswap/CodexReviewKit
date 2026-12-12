@@ -2125,7 +2125,7 @@ struct ReviewUITests {
         #expect(job.core.lifecycle.errorMessage == "Cancellation failed.")
         #expect(job.core.lifecycle.endedAt == nil)
 
-        await backend.yield(.completed(summary: "Succeeded.", result: "review text"))
+        await backend.yield(.completedReview(summary: "Succeeded.", text: "review text"))
         _ = try await review.value
         await store.cancelAndDrainReviewWorkersForTesting()
     }

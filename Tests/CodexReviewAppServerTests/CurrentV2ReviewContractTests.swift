@@ -1139,7 +1139,7 @@ struct CurrentV2ReviewRoutingIntegrationTests {
             }
         }
         #expect(startCount == 1)
-        #expect(events.last == .completed(summary: "Succeeded.", result: "No findings."))
+        #expect(events.last?.finalReview?.text == "No findings.")
     }
 
     @Test func reviewCommandOutputUsesOnlyCanonicalItemDeltas() async throws {
@@ -1262,7 +1262,7 @@ struct CurrentV2ReviewRoutingIntegrationTests {
         }
         #expect(commandOutputTexts.contains("begin \u{FFFD}\u{FFFD}"))
         #expect(commandOutputTexts.allSatisfy { $0.contains("must not appear") == false })
-        #expect(events.last == .completed(summary: "Succeeded.", result: "No findings."))
+        #expect(events.last?.finalReview?.text == "No findings.")
         #expect(await backend.notificationRouterMetricsForTesting().standaloneIgnored == 2)
         #expect(await transport.isClosedForTesting() == false)
     }
@@ -1335,8 +1335,8 @@ struct CurrentV2ReviewRoutingIntegrationTests {
         #expect(outputTexts(in: firstEvents).contains("second") == false)
         #expect(outputTexts(in: secondEvents).contains("second"))
         #expect(outputTexts(in: secondEvents).contains("first") == false)
-        #expect(firstEvents.last == .completed(summary: "Succeeded.", result: "First review"))
-        #expect(secondEvents.last == .completed(summary: "Succeeded.", result: "Second review"))
+        #expect(firstEvents.last?.finalReview?.text == "First review")
+        #expect(secondEvents.last?.finalReview?.text == "Second review")
     }
 
     @Test func malformedKnownEventFailsOnlyItsSelectedAttempt() async throws {
@@ -1388,10 +1388,7 @@ struct CurrentV2ReviewRoutingIntegrationTests {
             "Malformed app-server notification item/completed: durationMs must be an integer"
         ))
         await backend.waitForReviewNotificationCompletionForTesting(1)
-        #expect(try await collectEvents(from: healthyAttempt.events).last == .completed(
-            summary: "Succeeded.",
-            result: "Healthy review"
-        ))
+        #expect(try await collectEvents(from: healthyAttempt.events).last?.finalReview?.text == "Healthy review")
         #expect(await backend.notificationRouterMetricsForTesting().attemptFailures == 1)
         #expect(await transport.isClosedForTesting() == false)
         let captured = diagnostics.snapshot()
@@ -1518,10 +1515,7 @@ struct CurrentV2ReviewRoutingIntegrationTests {
         #expect(events.contains {
             if case .logEntry(.diagnostic, _, _, _, _, _) = $0 { true } else { false }
         } == false)
-        #expect(events.last == .completed(
-            summary: "Succeeded.",
-            result: "Final review"
-        ))
+        #expect(events.last?.finalReview?.text == "Final review")
 
         let captured = diagnostics.snapshot()
         #expect(captured.count == unsupported.count)
@@ -1607,17 +1601,11 @@ struct CurrentV2ReviewRoutingIntegrationTests {
                 threadID: "review-2",
                 turnID: "turn-2"
             )
-            #expect(try await collectEvents(from: attempts[0].events).last == .completed(
-                summary: "Succeeded.",
-                result: "First review"
-            ))
-            #expect(try await collectEvents(from: attempts[1].events).last == .completed(
-                summary: "Succeeded.",
-                result: "Second review"
-            ))
+            #expect(try await collectEvents(from: attempts[0].events).last?.finalReview?.text == "First review")
+            #expect(try await collectEvents(from: attempts[1].events).last?.finalReview?.text == "Second review")
         case .connection, .ambiguous:
             for attempt in attempts {
-                await #expect(throws: BackendReviewEventMailboxError.self) {
+                await #expect(throws: ReviewAttemptStreamFailure.self) {
                     _ = try await attempt.events.next()
                 }
             }
@@ -1804,10 +1792,7 @@ struct CurrentV2ReviewRoutingIntegrationTests {
             reviewThreadID: "thread-review"
         ))
         try await emitCompletedReview(transport: transport, review: "No findings.")
-        #expect(try await collectEvents(from: attempt.events).last == .completed(
-            summary: "Succeeded.",
-            result: "No findings."
-        ))
+        #expect(try await collectEvents(from: attempt.events).last?.finalReview?.text == "No findings.")
         let params = MalformedV2ItemNotification(
             threadID: "thread-review",
             turnID: "turn-review",
@@ -1949,7 +1934,9 @@ struct CurrentV2ReviewRoutingIntegrationTests {
                 replacesGroup: true,
                 metadata: .init(sourceType: "exitedReviewMode")
             ),
-            .completed(summary: "Succeeded.", result: "No findings."),
+            .completed(summary: "Succeeded.", result: try .init(
+                validating: "No findings.", source: .exitedReviewMode(itemID: "result")
+            )),
         ])
         #expect(await transport.isClosedForTesting() == false)
     }
@@ -2069,7 +2056,7 @@ struct CurrentV2ReviewRoutingIntegrationTests {
             replacesGroup: true,
             metadata: .init(sourceType: "sleep", status: "completed", durationMs: 250)
         )))
-        #expect(events.last == .completed(summary: "Succeeded.", result: "No findings."))
+        #expect(events.last?.finalReview?.text == "No findings.")
     }
 
     @Test func rawUserMessageContentDecodesAtTheBackendBoundary() async throws {
@@ -2101,10 +2088,7 @@ struct CurrentV2ReviewRoutingIntegrationTests {
         )
         try await emitCompletedReview(transport: transport, review: "No findings.")
 
-        #expect(try await collectEvents(from: attempt.events).last == .completed(
-            summary: "Succeeded.",
-            result: "No findings."
-        ))
+        #expect(try await collectEvents(from: attempt.events).last?.finalReview?.text == "No findings.")
         #expect(await backend.notificationRouterMetricsForTesting().attemptFailures == 0)
     }
 
@@ -2146,7 +2130,7 @@ struct CurrentV2ReviewRoutingIntegrationTests {
                 replacesGroup: false
             ),
         ])
-        #expect(events.last == .completed(summary: "Succeeded.", result: "Completed review"))
+        #expect(events.last?.finalReview?.text == "Completed review")
     }
 
     @Test func emptyDiffAndPlanReplaceTheirPriorProjection() async throws {
@@ -2218,7 +2202,7 @@ struct CurrentV2ReviewRoutingIntegrationTests {
 
         try await transport.emitServerNotification(method: "item/completed", params: 1)
 
-        await #expect(throws: BackendReviewEventMailboxError.self) {
+        await #expect(throws: ReviewAttemptStreamFailure.self) {
             _ = try await attempt.events.next()
         }
         #expect(await backend.notificationRouterMetricsForTesting().connectionFailures == 1)
@@ -2240,7 +2224,7 @@ struct CurrentV2ReviewRoutingIntegrationTests {
             params: V2WarningNotification(message: "Guardian warning")
         )
 
-        await #expect(throws: BackendReviewEventMailboxError.self) {
+        await #expect(throws: ReviewAttemptStreamFailure.self) {
             _ = try await attempt.events.next()
         }
         #expect(await backend.notificationRouterMetricsForTesting().connectionFailures == 1)
@@ -2262,7 +2246,7 @@ struct CurrentV2ReviewRoutingIntegrationTests {
             params: V2ContextCompactedNotification(threadID: "thread-review")
         )
 
-        await #expect(throws: BackendReviewEventMailboxError.self) {
+        await #expect(throws: ReviewAttemptStreamFailure.self) {
             _ = try await attempt.events.next()
         }
         #expect(await backend.notificationRouterMetricsForTesting().connectionFailures == 1)
@@ -2445,18 +2429,10 @@ struct CurrentV2ReviewRoutingIntegrationTests {
                     itemID: "final"
                 )
             ),
-            .logEntry(
-                kind: .agentMessage,
-                text: "",
-                groupID: "final",
-                replacesGroup: true,
-                metadata: .init(sourceType: "suppressedFinalReviewCompanion")
-            ),
         ])
-        #expect(normalizedEvents.last == .completed(
-            summary: "Succeeded.",
-            result: "Canonical review"
-        ))
+        let final = try #require(normalizedEvents.last?.finalReview)
+        #expect(final.text == "Canonical review")
+        #expect(final.suppressedAgentMessageItemIDs == ["final"])
 
         let storeReviewBackend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
@@ -2543,7 +2519,9 @@ struct CurrentV2ReviewRoutingIntegrationTests {
                 replacesGroup: true,
                 metadata: .init(sourceType: "exitedReviewMode")
             ),
-            .completed(summary: "Succeeded.", result: "No findings."),
+            .completed(summary: "Succeeded.", result: try .init(
+                validating: "No findings.", source: .exitedReviewMode(itemID: "result")
+            )),
         ])
         let metrics = await backend.notificationRouterMetricsForTesting()
         #expect(metrics.diagnostics == 5)

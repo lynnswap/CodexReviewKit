@@ -53,7 +53,7 @@ struct CodexReviewStoreLifecycleTests {
         review.cancel()
 
         await startGate.open()
-        await backend.yield(.completed(summary: "Succeeded.", result: "No findings."))
+        await backend.yield(.completedReview(summary: "Succeeded.", text: "No findings."))
         let result = try await review.value
         #expect(result.core.lifecycle.status == .succeeded)
         #expect(await backend.recordedCommands().contains {

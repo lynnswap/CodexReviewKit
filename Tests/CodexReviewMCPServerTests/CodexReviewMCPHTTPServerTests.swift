@@ -47,7 +47,7 @@ struct CodexReviewMCPHTTPServerTests {
             }
             try #require(await waitUntil(timeout: .seconds(2)) { store.jobs.filter { $0.core.lifecycle.status == .queued }.count == 2 })
             let queuedIDs = Set(store.jobs.filter { $0.core.lifecycle.status == .queued }.map(\.id))
-            await reviews.yield(.completed(summary: "Done", result: "No findings."), for: runs[0])
+            await reviews.yield(.completedReview(summary: "Done", text: "No findings."), for: runs[0])
             let firstResult = try decodeSSEJSON(from: try await first.value)
             #expect(firstResult.value(for: ["result", "structuredContent", "lifecycle", "status"]) as? String == "succeeded")
             await entered.wait()
@@ -58,8 +58,8 @@ struct CodexReviewMCPHTTPServerTests {
             try #require(await waitUntil(timeout: .seconds(2)) {
                 queuedIDs.allSatisfy { store.job(id: $0)?.core.run.threadID != nil }
             })
-            await reviews.yield(.completed(summary: "Done", result: "No findings."), for: runs[1])
-            await reviews.yield(.completed(summary: "Done", result: "No findings."), for: runs[2])
+            await reviews.yield(.completedReview(summary: "Done", text: "No findings."), for: runs[1])
+            await reviews.yield(.completedReview(summary: "Done", text: "No findings."), for: runs[2])
             let results = try [decodeSSEJSON(from: await second.value), decodeSSEJSON(from: await third.value)]
             #expect(Set(results.compactMap { $0.value(for: ["result", "structuredContent", "jobId"]) as? String }) == queuedIDs)
             #expect(results.allSatisfy { $0.value(for: ["result", "structuredContent", "lifecycle", "status"]) as? String == "succeeded" })
@@ -95,7 +95,7 @@ struct CodexReviewMCPHTTPServerTests {
             #expect(await backend.recordedCommands().contains { if case .startReview = $0 { true } else { false } } == false)
             store.resumeReviewStarts()
             try await backend.waitForStartReview(timeout: .seconds(2))
-            await backend.yield(.completed(summary: "Done", result: "No findings."))
+            await backend.yield(.completedReview(summary: "Done", text: "No findings."))
             let result = try decodeSSEJSON(from: try await request.value)
             #expect(result.value(for: ["result", "structuredContent", "jobId"]) as? String == "queued-job")
             #expect(result.value(for: ["result", "structuredContent", "lifecycle", "status"]) as? String == "succeeded")
@@ -654,7 +654,7 @@ struct CodexReviewMCPHTTPServerTests {
             }.count == 1)
 
             await startGate.open()
-            await backend.yield(.completed(summary: "Done", result: "review text"))
+            await backend.yield(.completedReview(summary: "Done", text: "review text"))
             #expect(try await connection.readResponseHead().contains(" 200 "))
             let responseBody = try await connection.readUntilEOF()
             #expect(try decodeSSEJSON(from: responseBody)["id"] as? Int == 2)
@@ -719,7 +719,7 @@ struct CodexReviewMCPHTTPServerTests {
                 bodyData: makeReviewStartBody(id: 2)
             )
             try await backend.waitForStartReview(timeout: .seconds(2))
-            await backend.yield(.completed(summary: "Done", result: "review text"))
+            await backend.yield(.completedReview(summary: "Done", text: "review text"))
             _ = try await response
 
             #expect(await backend.recordedCommands().contains {
@@ -1507,7 +1507,7 @@ struct CodexReviewMCPHTTPServerTests {
                 sessionID: sessionID,
                 bodyData: requestBody
             )
-            await backend.yield(.completed(summary: "Done", result: "review text"))
+            await backend.yield(.completedReview(summary: "Done", text: "review text"))
             let resolved = try decodeSSEJSON(from: try await responseData)
 
             #expect(resolved.value(for: ["result", "isError"]) as? Bool == false)
@@ -1570,7 +1570,7 @@ struct CodexReviewMCPHTTPServerTests {
             #expect(running.value(for: ["result", "structuredContent", "rawLogText"]) == nil)
             #expect(running.value(for: ["result", "structuredContent", "nextAction", "tool"]) as? String == "review_await")
 
-            await backend.yield(.completed(summary: "Done", result: "review text"))
+            await backend.yield(.completedReview(summary: "Done", text: "review text"))
             let awaited = try await postJSONRPC(
                 endpoint: endpoint,
                 sessionID: sessionID,
@@ -1625,7 +1625,7 @@ struct CodexReviewMCPHTTPServerTests {
                 sessionID: sessionID,
                 bodyData: requestBody
             )
-            await backend.yield(.completed(summary: "Done", result: "review text"))
+            await backend.yield(.completedReview(summary: "Done", text: "review text"))
             let resolved = try decodeSSEJSON(from: try await responseData)
 
             #expect(resolved.value(for: ["result", "structuredContent", "jobId"]) as? String == "job-1")
@@ -2333,7 +2333,7 @@ struct CodexReviewMCPHTTPServerTests {
             await backend.waitForStartReview()
             await server.runSessionCleanupForTesting(now: .distantFuture)
             await gate.open()
-            await backend.yield(.completed(summary: "Done", result: "review text"))
+            await backend.yield(.completedReview(summary: "Done", text: "review text"))
             let resolved = try decodeSSEJSON(from: try await responseData)
 
             #expect(resolved.value(for: ["result", "structuredContent", "jobId"]) as? String == "job-1")
