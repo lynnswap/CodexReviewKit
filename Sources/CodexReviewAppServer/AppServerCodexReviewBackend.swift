@@ -399,13 +399,10 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         return try await readSettings()
     }
 
-    package func readAuth() async throws -> CodexReviewBackendModel.Auth.Snapshot {
+    package func readAuth() async throws -> CodexReviewBackendModel.Account.Snapshot? {
         _ = try await client.initialize()
         let response = try await client.send(AppServerAPI.Auth.Read.Request())
-        guard let account = response.account?.backendAccount else {
-            return .init()
-        }
-        return .init(accounts: [account], activeAccountID: account.id)
+        return response.account
     }
 
     package func readRateLimits() async throws -> AppServerAPI.Account.RateLimits.Response {
@@ -448,7 +445,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         await client.notificationHighWatermark()
     }
 
-    package func completeLogin(_ response: CodexReviewBackendModel.Login.Response) async throws -> CodexReviewBackendModel.Auth.Snapshot {
+    package func completeLogin(_ response: CodexReviewBackendModel.Login.Response) async throws -> CodexReviewBackendModel.Account.Snapshot? {
         if let callbackURL = response.callbackURL {
             _ = try await client.initialize()
             let _: AppServerAPI.Account.Login.Complete.Response = try await client.send(
@@ -460,7 +457,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         return try await readAuth()
     }
 
-    package func logout(_: CodexReviewBackendModel.Account.ID) async throws -> CodexReviewBackendModel.Auth.Snapshot {
+    package func logout() async throws -> CodexReviewBackendModel.Account.Snapshot? {
         _ = try await client.initialize()
         let _: EmptyResponse = try await client.send(
             method: "account/logout",
@@ -3316,19 +3313,6 @@ private extension AppServerAPI.Config.Edit {
         case .serviceTier(let tier):
             self.init(keyPath: "service_tier", value: tier.map { .string($0.isFast ? "fast" : $0.rawValue) } ?? .null)
         }
-    }
-}
-
-private extension AppServerAPI.Account.Snapshot {
-    var backendAccount: CodexReviewBackendModel.Account.Snapshot {
-        .init(
-            id: id,
-            kind: kind,
-            label: label,
-            isActive: true,
-            planType: planType,
-            capabilities: capabilities
-        )
     }
 }
 

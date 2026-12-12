@@ -205,6 +205,23 @@ public final class CodexReviewAuthModel {
         warningMessage = message?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
     }
 
+    package func applyRuntimeAccount(_ snapshot: CodexReviewBackendModel.Account.Snapshot?) {
+        defer { updatePhase(.signedOut) }
+        guard let snapshot, !snapshot.id.isEmpty else {
+            persistedActiveAccountKey = nil
+            selectPersistedAccount(nil)
+            return
+        }
+        let account = reusableAccount(for: snapshot.id)
+            ?? CodexAccount(accountKey: snapshot.id, email: snapshot.label)
+        account.apply(snapshot)
+        if !persistedAccounts.contains(where: { $0 === account }) {
+            persistedAccounts.insert(account, at: 0)
+        }
+        persistedActiveAccountKey = account.accountKey
+        selectPersistedAccount(account.id)
+    }
+
     package func selectPersistedAccount(_ persistedAccountID: CodexAccount.ID?) {
         guard let persistedAccountID else {
             selectedAccount = nil

@@ -1623,11 +1623,11 @@ struct AppServerClientTests {
         let response = try JSONDecoder().decode(AppServerAPI.Account.Read.Response.self, from: data)
 
         #expect(response.requiresOpenAIAuth)
-        #expect(response.account?.id == .init("review@example.com"))
+        #expect(response.account?.id == "review@example.com")
         #expect(response.account?.kind == .chatGPT)
         #expect(response.account?.label == "review@example.com")
         #expect(response.account?.planType == "pro")
-        #expect(response.account?.capabilities.supportsRateLimitRefresh == true)
+        #expect(response.account?.kind.capabilities.supportsRateLimitRefresh == true)
     }
 
     @Test func accountReadResponseNormalizesProviderAccountCapabilities() throws {
@@ -1641,14 +1641,14 @@ struct AppServerClientTests {
         let apiKeyResponse = try JSONDecoder().decode(AppServerAPI.Account.Read.Response.self, from: apiKeyData)
         let bedrockResponse = try JSONDecoder().decode(AppServerAPI.Account.Read.Response.self, from: bedrockData)
 
-        #expect(apiKeyResponse.account?.id == .init("api-key"))
+        #expect(apiKeyResponse.account?.id == "api-key")
         #expect(apiKeyResponse.account?.kind == .apiKey)
         #expect(apiKeyResponse.account?.label == "API Key")
-        #expect(apiKeyResponse.account?.capabilities.supportsRateLimitRefresh == false)
-        #expect(bedrockResponse.account?.id == .init("amazon-bedrock"))
+        #expect(apiKeyResponse.account?.kind.capabilities.supportsRateLimitRefresh == false)
+        #expect(bedrockResponse.account?.id == "amazon-bedrock")
         #expect(bedrockResponse.account?.kind == .amazonBedrock)
         #expect(bedrockResponse.account?.label == "Amazon Bedrock")
-        #expect(bedrockResponse.account?.capabilities.supportsRateLimitRefresh == false)
+        #expect(bedrockResponse.account?.kind.capabilities.supportsRateLimitRefresh == false)
     }
 
     @Test func accountRateLimitsResponseResolvesCodexLimitWindows() throws {

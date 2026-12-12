@@ -110,6 +110,12 @@ public final class CodexAccount: Identifiable, Hashable {
         self.planType = planType
         self.capabilities = capabilities ?? kind.capabilities
     }
+    func apply(_ snapshot: CodexReviewBackendModel.Account.Snapshot) {
+        updateEmail(snapshot.label)
+        updateKind(snapshot.kind)
+        updatePlanType(snapshot.planType)
+    }
+
     package func apply(_ payload: CodexSavedAccountPayload) {
         self.updateEmail(payload.email)
         self.updateKind(payload.kind)
@@ -323,7 +329,7 @@ package func preparedCodexAccount(
     preservingRateLimitStateFrom persistedAccounts: [CodexAccount]
 ) -> CodexAccount? {
     let email = snapshot.label.trimmingCharacters(in: .whitespacesAndNewlines)
-    let accountKey = CodexAccount.normalizedEmail(snapshot.id.rawValue)
+    let accountKey = snapshot.id
     guard email.isEmpty == false, accountKey.isEmpty == false else {
         return nil
     }
@@ -335,18 +341,13 @@ package func preparedCodexAccount(
             email: email,
             planType: snapshot.planType,
             kind: snapshot.kind,
-            capabilities: snapshot.capabilities
+            capabilities: snapshot.kind.capabilities
         )
     }
     let preparedAccount = makeCodexAccount(
         from: savedAccountPayload(from: persistedAccount)
     )
-    preparedAccount.updateEmail(email)
-    preparedAccount.updateKind(
-        snapshot.kind,
-        capabilities: snapshot.capabilities
-    )
-    preparedAccount.updatePlanType(snapshot.planType)
+    preparedAccount.apply(snapshot)
     return preparedAccount
 }
 

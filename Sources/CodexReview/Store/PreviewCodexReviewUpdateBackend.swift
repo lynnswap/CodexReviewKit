@@ -16,9 +16,11 @@ package final class PreviewCodexReviewUpdateBackend: PreviewCodexReviewStoreBack
             failsNextPreparation = false
             throw CodexReviewAPI.Error.io("Codex could not restart after the update. Try again.")
         }
-        let account = CodexReviewBackendModel.Account.Snapshot(id: .init("reviewer@example.com"), label: "reviewer@example.com", isActive: true)
         return PreparedRuntime(
-            snapshot: .init(authentication: .init(accounts: [account], activeAccountID: account.id), settings: currentSettingsSnapshot),
+            snapshot: .init(
+                account: .chatGPT(email: "reviewer@example.com", planType: "pro"),
+                settings: currentSettingsSnapshot
+            ),
             handle: UpdatePreviewRuntime(
                 onActivate: { [weak self] in self?.isActive = true },
                 onClose: { [weak self] in self?.isActive = false }

@@ -1415,7 +1415,7 @@ struct CodexReviewHostTests {
         let transport = FakeJSONRPCTransport()
         try await transport.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
         try await transport.enqueue(
-            TestAccountReadResponse(account: .init(type: "apiKey")),
+            AppServerAPI.Account.Read.Response(account: .apiKey),
             for: "account/read"
         )
         try await transport.enqueue(
@@ -1463,7 +1463,7 @@ struct CodexReviewHostTests {
             for: "account/login/start"
         )
         try await transport.enqueue(
-            TestAccountReadResponse(account: .init(type: "apiKey")),
+            AppServerAPI.Account.Read.Response(account: .apiKey),
             for: "account/read"
         )
         let store = CodexReviewStore.makeLiveStoreForTesting(
@@ -1510,7 +1510,7 @@ struct CodexReviewHostTests {
         let transport = FakeJSONRPCTransport()
         try await transport.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
         try await transport.enqueue(
-            TestAccountReadResponse(account: .init(type: "apiKey")),
+            AppServerAPI.Account.Read.Response(account: .apiKey),
             for: "account/read"
         )
         try await transport.enqueue(
@@ -1553,7 +1553,7 @@ struct CodexReviewHostTests {
             for: "account/login/start"
         )
         try await loginTransport.enqueue(
-            TestAccountReadResponse(account: .init(type: "apiKey")),
+            AppServerAPI.Account.Read.Response(account: .apiKey),
             for: "account/read"
         )
         var isolatedCodexHomeURL: URL?
@@ -1598,7 +1598,7 @@ struct CodexReviewHostTests {
             for: "account/login/start"
         )
         try await transport.enqueue(
-            TestAccountReadResponse(account: .init(type: "apiKey")),
+            AppServerAPI.Account.Read.Response(account: .apiKey),
             for: "account/read"
         )
         let requestGate = AsyncGate()
@@ -1651,7 +1651,7 @@ struct CodexReviewHostTests {
             for: "account/login/start"
         )
         try await transport.enqueue(
-            TestAccountReadResponse(account: .init(type: "apiKey")),
+            AppServerAPI.Account.Read.Response(account: .apiKey),
             for: "account/read"
         )
         let store = CodexReviewStore.makeLiveStoreForTesting(
@@ -1760,7 +1760,7 @@ struct CodexReviewHostTests {
         try await transport.enqueue(AppServerAPI.Account.Login.Cancel.Response(), for: "account/login/cancel")
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "cancelled@example.com", planType: "plus")
+                account: .chatGPT(email: "cancelled@example.com", planType: "plus")
             ),
             for: "account/read"
         )
@@ -1868,7 +1868,7 @@ struct CodexReviewHostTests {
         )
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "cancelled@example.com", planType: "plus")
+                account: .chatGPT(email: "cancelled@example.com", planType: "plus")
             ),
             for: "account/read"
         )
@@ -1949,7 +1949,7 @@ struct CodexReviewHostTests {
         )
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "new@example.com", planType: "plus")
+                account: .chatGPT(email: "new@example.com", planType: "plus")
             ),
             for: "account/read"
         )
@@ -2284,7 +2284,7 @@ struct CodexReviewHostTests {
         try await transport.enqueue(AppServerAPI.Account.Login.Cancel.Response(), for: "account/login/cancel")
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "cancelled@example.com", planType: "plus")
+                account: .chatGPT(email: "cancelled@example.com", planType: "plus")
             ),
             for: "account/read"
         )
@@ -2331,7 +2331,7 @@ struct CodexReviewHostTests {
         try await enqueueRuntimeStartResponses(transport)
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "stale@example.com", planType: "plus")
+                account: .chatGPT(email: "stale@example.com", planType: "plus")
             ),
             for: "account/read"
         )
@@ -2386,7 +2386,7 @@ struct CodexReviewHostTests {
         try await enqueueRuntimeStartResponses(transport)
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "stale@example.com", planType: "plus")
+                account: .chatGPT(email: "stale@example.com", planType: "plus")
             ),
             for: "account/read"
         )
@@ -2436,7 +2436,7 @@ struct CodexReviewHostTests {
         )
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "active@example.com", planType: "team")
+                account: .chatGPT(email: "active@example.com", planType: "team")
             ),
             for: "account/read"
         )
@@ -2476,7 +2476,7 @@ struct CodexReviewHostTests {
 
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "active@example.com", planType: "team")
+                account: .chatGPT(email: "active@example.com", planType: "team")
             ),
             for: "account/read"
         )
@@ -2617,7 +2617,7 @@ struct CodexReviewHostTests {
         try await transport.enqueue(AppServerAPI.Account.Read.Response(), for: "account/read")
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "new@example.com", planType: "plus")
+                account: .chatGPT(email: "new@example.com", planType: "plus")
             ),
             for: "account/read"
         )
@@ -2753,7 +2753,7 @@ struct CodexReviewHostTests {
         for (email, usedPercent) in [("first@example.com", 10), ("latest@example.com", 20)] {
             try await transport.enqueue(
                 AppServerAPI.Account.Read.Response(
-                    account: .init(email: email, planType: "plus")
+                    account: .chatGPT(email: email, planType: "plus")
                 ),
                 for: "account/read"
             )
@@ -2818,7 +2818,7 @@ struct CodexReviewHostTests {
         for _ in 0..<2 {
             try await transport.enqueue(
                 AppServerAPI.Account.Read.Response(
-                    account: .init(email: "new@example.com", planType: "plus")
+                    account: .chatGPT(email: "new@example.com", planType: "plus")
                 ),
                 for: "account/read"
             )
@@ -2908,7 +2908,7 @@ struct CodexReviewHostTests {
         for _ in 0..<2 {
             try await transport.enqueue(
                 AppServerAPI.Account.Read.Response(
-                    account: .init(email: "new@example.com", planType: "plus")
+                    account: .chatGPT(email: "new@example.com", planType: "plus")
                 ),
                 for: "account/read"
             )
@@ -2988,7 +2988,7 @@ struct CodexReviewHostTests {
         for _ in 0..<2 {
             try await transport.enqueue(
                 AppServerAPI.Account.Read.Response(
-                    account: .init(email: "new@example.com", planType: "plus")
+                    account: .chatGPT(email: "new@example.com", planType: "plus")
                 ),
                 for: "account/read"
             )
@@ -3078,7 +3078,7 @@ struct CodexReviewHostTests {
         )
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "new@example.com", planType: "plus")
+                account: .chatGPT(email: "new@example.com", planType: "plus")
             ),
             for: "account/read"
         )
@@ -3186,7 +3186,7 @@ struct CodexReviewHostTests {
         ] {
             try await transport.enqueue(
                 AppServerAPI.Account.Read.Response(
-                    account: .init(email: email, planType: "plus")
+                    account: .chatGPT(email: email, planType: "plus")
                 ),
                 for: "account/read"
             )
@@ -3325,7 +3325,7 @@ struct CodexReviewHostTests {
         )
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "new@example.com", planType: "plus")
+                account: .chatGPT(email: "new@example.com", planType: "plus")
             ),
             for: "account/read"
         )
@@ -3405,7 +3405,7 @@ struct CodexReviewHostTests {
         )
         try await loginTransport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "new@example.com", planType: "plus")
+                account: .chatGPT(email: "new@example.com", planType: "plus")
             ),
             for: "account/read"
         )
@@ -3534,13 +3534,13 @@ struct CodexReviewHostTests {
         try await transport.enqueue(AppServerAPI.Account.Login.Cancel.Response(), for: "account/login/cancel")
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "cancelled@example.com", planType: "plus")
+                account: .chatGPT(email: "cancelled@example.com", planType: "plus")
             ),
             for: "account/read"
         )
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "marker@example.com", planType: "plus")
+                account: .chatGPT(email: "marker@example.com", planType: "plus")
             ),
             for: "account/read"
         )
@@ -3601,7 +3601,7 @@ struct CodexReviewHostTests {
         try await transport.enqueue(AppServerAPI.Account.Login.Cancel.Response(), for: "account/login/cancel")
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "cancelled@example.com", planType: "plus")
+                account: .chatGPT(email: "cancelled@example.com", planType: "plus")
             ),
             for: "account/read"
         )
@@ -3869,7 +3869,7 @@ struct CodexReviewHostTests {
         )
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "cancelled@example.com", planType: "plus")
+                account: .chatGPT(email: "cancelled@example.com", planType: "plus")
             ),
             for: "account/read"
         )
@@ -3968,7 +3968,7 @@ struct CodexReviewHostTests {
         try await transport.enqueue(AppServerAPI.Account.Login.Cancel.Response(), for: "account/login/cancel")
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "authorized@example.com", planType: "plus")
+                account: .chatGPT(email: "authorized@example.com", planType: "plus")
             ),
             for: "account/read"
         )
@@ -4283,7 +4283,7 @@ struct CodexReviewHostTests {
         try await transport.enqueue(AppServerAPI.Account.Login.Complete.Response(), for: "account/login/complete")
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "replacement@example.com", planType: "plus")
+                account: .chatGPT(email: "replacement@example.com", planType: "plus")
             ),
             for: "account/read"
         )
@@ -4339,7 +4339,7 @@ struct CodexReviewHostTests {
         try await mainTransport.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
         try await mainTransport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "active@example.com", planType: "pro")
+                account: .chatGPT(email: "active@example.com", planType: "pro")
             ),
             for: "account/read"
         )
@@ -4368,7 +4368,7 @@ struct CodexReviewHostTests {
         )
         try await authTransport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "new@example.com", planType: "plus")
+                account: .chatGPT(email: "new@example.com", planType: "plus")
             ),
             for: "account/read"
         )
@@ -4385,7 +4385,7 @@ struct CodexReviewHostTests {
         try await refreshTransport.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
         try await refreshTransport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "new@example.com", planType: "plus")
+                account: .chatGPT(email: "new@example.com", planType: "plus")
             ),
             for: "account/read"
         )
@@ -4511,7 +4511,7 @@ struct CodexReviewHostTests {
         let mainTransport = FakeJSONRPCTransport()
         try await mainTransport.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
         try await mainTransport.enqueue(
-            AppServerAPI.Account.Read.Response(account: .init(email: "active@example.com", planType: "pro")),
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "active@example.com", planType: "pro")),
             for: "account/read"
         )
         try await mainTransport.enqueue(
@@ -4530,7 +4530,7 @@ struct CodexReviewHostTests {
         let refreshTransport = FakeJSONRPCTransport()
         try await refreshTransport.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
         try await refreshTransport.enqueue(
-            AppServerAPI.Account.Read.Response(account: .init(email: "active@example.com", planType: "pro")),
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "active@example.com", planType: "pro")),
             for: "account/read"
         )
         try await refreshTransport.enqueue(
@@ -4591,7 +4591,7 @@ struct CodexReviewHostTests {
         )
         try await transport.enqueue(AppServerAPI.Account.Login.Complete.Response(), for: "account/login/complete")
         try await transport.enqueue(
-            AppServerAPI.Account.Read.Response(account: .init(email: "new@example.com", planType: "plus")),
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "new@example.com", planType: "plus")),
             for: "account/read"
         )
         try await transport.enqueue(
@@ -4658,7 +4658,7 @@ struct CodexReviewHostTests {
         let mainTransport = FakeJSONRPCTransport()
         try await mainTransport.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
         try await mainTransport.enqueue(
-            AppServerAPI.Account.Read.Response(account: .init(email: "active@example.com", planType: "pro")),
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "active@example.com", planType: "pro")),
             for: "account/read"
         )
         try await mainTransport.enqueue(
@@ -4729,7 +4729,7 @@ struct CodexReviewHostTests {
         let transport = FakeJSONRPCTransport()
         try await transport.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
         try await transport.enqueue(
-            AppServerAPI.Account.Read.Response(account: .init(email: "active@example.com", planType: "pro")),
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "active@example.com", planType: "pro")),
             for: "account/read"
         )
         try await transport.enqueue(
@@ -4792,7 +4792,7 @@ struct CodexReviewHostTests {
         let firstTransport = FakeJSONRPCTransport()
         try await firstTransport.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
         try await firstTransport.enqueue(
-            AppServerAPI.Account.Read.Response(account: .init(email: "first@example.com", planType: "pro")),
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "first@example.com", planType: "pro")),
             for: "account/read"
         )
         try await firstTransport.enqueue(
@@ -4814,7 +4814,7 @@ struct CodexReviewHostTests {
         let secondTransport = FakeJSONRPCTransport()
         try await secondTransport.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
         try await secondTransport.enqueue(
-            AppServerAPI.Account.Read.Response(account: .init(email: "second@example.com", planType: "plus")),
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "second@example.com", planType: "plus")),
             for: "account/read"
         )
         try await secondTransport.enqueue(
@@ -4940,7 +4940,7 @@ struct CodexReviewHostTests {
 
         try await firstTransport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: "stale@example.com", planType: "pro")
+                account: .chatGPT(email: "stale@example.com", planType: "pro")
             ),
             for: "account/read"
         )
@@ -4982,7 +4982,7 @@ struct CodexReviewHostTests {
         let firstTransport = FakeJSONRPCTransport()
         try await firstTransport.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
         try await firstTransport.enqueue(
-            AppServerAPI.Account.Read.Response(account: .init(email: "active@example.com", planType: "pro")),
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "active@example.com", planType: "pro")),
             for: "account/read"
         )
         try await firstTransport.enqueue(AppServerAPI.Account.Read.Response(), for: "account/read")
@@ -5071,7 +5071,7 @@ struct CodexReviewHostTests {
         let transport = FakeJSONRPCTransport()
         try await transport.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
         try await transport.enqueue(
-            AppServerAPI.Account.Read.Response(account: .init(email: "first@example.com", planType: "pro")),
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "first@example.com", planType: "pro")),
             for: "account/read"
         )
         try await transport.enqueue(
@@ -5769,7 +5769,7 @@ struct CodexReviewHostTests {
         let mainTransport = FakeJSONRPCTransport()
         try await mainTransport.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
         try await mainTransport.enqueue(
-            AppServerAPI.Account.Read.Response(account: .init(email: "active@example.com", planType: "pro")),
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "active@example.com", planType: "pro")),
             for: "account/read"
         )
         try await mainTransport.enqueue(
@@ -5872,7 +5872,7 @@ struct CodexReviewHostTests {
         let firstTransport = FakeJSONRPCTransport()
         try await firstTransport.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
         try await firstTransport.enqueue(
-            AppServerAPI.Account.Read.Response(account: .init(email: "active@example.com", planType: "pro")),
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "active@example.com", planType: "pro")),
             for: "account/read"
         )
         try await firstTransport.enqueue(
@@ -5960,7 +5960,7 @@ struct CodexReviewHostTests {
         let mainTransport = FakeJSONRPCTransport()
         try await mainTransport.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
         try await mainTransport.enqueue(
-            AppServerAPI.Account.Read.Response(account: .init(email: "active@example.com", planType: "pro")),
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "active@example.com", planType: "pro")),
             for: "account/read"
         )
         try await mainTransport.enqueue(
@@ -6297,11 +6297,11 @@ struct CodexReviewHostTests {
             )
         }
         try await replacementTransport.enqueue(
-            AppServerAPI.Account.Read.Response(account: .init(email: "stale-read@example.com", planType: "plus")),
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "stale-read@example.com", planType: "plus")),
             for: "account/read"
         )
         try await rateLimitTransport.enqueue(
-            AppServerAPI.Account.Read.Response(account: .init(email: "stale-rate@example.com", planType: "plus")),
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "stale-rate@example.com", planType: "plus")),
             for: "account/read"
         )
         try await rateLimitTransport.enqueue(
@@ -6444,7 +6444,7 @@ struct CodexReviewHostTests {
         }
         try await staleTransport.enqueue(AppServerAPI.Account.Login.Complete.Response(), for: "account/login/complete")
         try await staleTransport.enqueue(
-            AppServerAPI.Account.Read.Response(account: .init(email: "stale-native@example.com", planType: "plus")),
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "stale-native@example.com", planType: "plus")),
             for: "account/read"
         )
         let completeGate = AsyncGate()
@@ -6509,7 +6509,7 @@ struct CodexReviewHostTests {
         let mainTransport = FakeJSONRPCTransport()
         try await mainTransport.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
         try await mainTransport.enqueue(
-            AppServerAPI.Account.Read.Response(account: .init(email: "active@example.com", planType: "pro")),
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "active@example.com", planType: "pro")),
             for: "account/read"
         )
         try await mainTransport.enqueue(
@@ -6639,20 +6639,6 @@ private struct TestLoginCompletedNotification: Encodable, Sendable {
     }
 }
 
-private struct TestAccountReadResponse: Encodable, Sendable {
-    var account: TestAccount
-    var requiresOpenAIAuth = false
-
-    enum CodingKeys: String, CodingKey {
-        case account
-        case requiresOpenAIAuth = "requiresOpenaiAuth"
-    }
-}
-
-private struct TestAccount: Encodable, Sendable {
-    var type: String
-}
-
 private struct TestRateLimitsUpdatedNotification: Encodable, Sendable {
     var rateLimits: AppServerAPI.Account.RateLimits.Snapshot
 }
@@ -6775,7 +6761,7 @@ private func enqueueRuntimeStartResponses(
     if let accountEmail {
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(
-                account: .init(email: accountEmail, planType: "pro")
+                account: .chatGPT(email: accountEmail, planType: "pro")
             ),
             for: "account/read"
         )

@@ -2,21 +2,9 @@ import Foundation
 
 package enum CodexReviewBackendModel {
     package enum Account {}
-    package enum Auth {}
     package enum Login {}
     package enum Review {}
 }
-
-package extension CodexReviewBackendModel.Account {
-struct ID: Codable, Hashable, Sendable {
-    package var rawValue: String
-
-    package init(_ rawValue: String) {
-        self.rawValue = rawValue
-    }
-}
-}
-
 
 package extension CodexReviewBackendModel.Account {
 enum Kind: String, Codable, Equatable, Sendable {
@@ -59,75 +47,50 @@ package extension CodexReviewBackendModel.Account.Kind {
 
 
 package extension CodexReviewBackendModel.Account {
-struct Snapshot: Codable, Equatable, Sendable, Identifiable {
-    package var id: CodexReviewBackendModel.Account.ID
-    package var kind: CodexReviewBackendModel.Account.Kind
-    package var label: String
-    package var isActive: Bool
-    package var planType: String?
-    package var capabilities: CodexReviewBackendModel.Account.Capabilities
+    enum Snapshot: Equatable, Sendable, Identifiable {
+        case chatGPT(email: String, planType: String)
+        case apiKey
+        case amazonBedrock
 
-    package init(
-        id: CodexReviewBackendModel.Account.ID,
-        kind: CodexReviewBackendModel.Account.Kind = .chatGPT,
-        label: String,
-        isActive: Bool = false,
-        planType: String? = nil,
-        capabilities: CodexReviewBackendModel.Account.Capabilities? = nil
-    ) {
-        self.id = id
-        self.kind = kind
-        self.label = label
-        self.isActive = isActive
-        self.planType = planType
-        self.capabilities = capabilities ?? kind.capabilities
+        package var id: String {
+            switch self {
+            case .chatGPT(let email, _): CodexAccount.normalizedEmail(email)
+            case .apiKey: "api-key"
+            case .amazonBedrock: "amazon-bedrock"
+            }
+        }
+
+        package var label: String {
+            switch self {
+            case .chatGPT(let email, _): email
+            case .apiKey: "API Key"
+            case .amazonBedrock: "Amazon Bedrock"
+            }
+        }
+
+        package var kind: Kind {
+            switch self {
+            case .chatGPT: .chatGPT
+            case .apiKey: .apiKey
+            case .amazonBedrock: .amazonBedrock
+            }
+        }
+
+        package var planType: String? {
+            if case .chatGPT(_, let plan) = self { plan } else { nil }
+        }
     }
 }
-}
-
-
-package extension CodexReviewBackendModel.Auth {
-struct Snapshot: Codable, Equatable, Sendable {
-    package var accounts: [CodexReviewBackendModel.Account.Snapshot]
-    package var activeAccountID: CodexReviewBackendModel.Account.ID?
-
-    package init(
-        accounts: [CodexReviewBackendModel.Account.Snapshot] = [],
-        activeAccountID: CodexReviewBackendModel.Account.ID? = nil
-    ) {
-        self.accounts = accounts
-        self.activeAccountID = activeAccountID
-    }
-}
-}
-
-
-package extension CodexReviewBackendModel.Auth {
-enum Phase: Codable, Equatable, Sendable {
-    case unknown
-    case signedOut
-    case authenticated
-    case authenticating(challengeID: String)
-    case failed(message: String)
-}
-}
-
 
 package extension CodexReviewBackendModel.Login {
-struct Request: Codable, Equatable, Sendable {
-    package var preferredAccountID: CodexReviewBackendModel.Account.ID?
-    package var nativeWebAuthenticationCallbackScheme: String?
+    struct Request: Equatable, Sendable {
+        package var nativeWebAuthenticationCallbackScheme: String?
 
-    package init(
-        preferredAccountID: CodexReviewBackendModel.Account.ID? = nil,
-        nativeWebAuthenticationCallbackScheme: String? = nil
-    ) {
-        self.preferredAccountID = preferredAccountID
-        self.nativeWebAuthenticationCallbackScheme = nativeWebAuthenticationCallbackScheme
+        package init(nativeWebAuthenticationCallbackScheme: String? = nil) {
+            self.nativeWebAuthenticationCallbackScheme = nativeWebAuthenticationCallbackScheme
+        }
     }
 }
-}
-
 
 package extension CodexReviewBackendModel.Login {
 struct Challenge: Codable, Equatable, Sendable {

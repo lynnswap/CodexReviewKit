@@ -39,49 +39,16 @@ package enum ReviewRuntimeTransitionPurpose: Equatable, Sendable {
 }
 
 package struct RuntimePublicationSnapshot: Sendable {
-    package let authentication: CodexReviewBackendModel.Auth.Snapshot
+    package let account: CodexReviewBackendModel.Account.Snapshot?
     package let settings: CodexReviewSettings.Snapshot
 
     package init(
-        authentication: CodexReviewBackendModel.Auth.Snapshot,
+        account: CodexReviewBackendModel.Account.Snapshot?,
         settings: CodexReviewSettings.Snapshot
     ) {
-        self.authentication = authentication
+        self.account = account
         self.settings = settings
     }
-}
-
-@MainActor
-package func applyRuntimeAuthenticationSnapshot(
-    _ snapshot: CodexReviewBackendModel.Auth.Snapshot,
-    to auth: CodexReviewAuthModel
-) {
-    let persistedAccounts = auth.persistedAccounts
-    let observedAccounts = snapshot.accounts.compactMap { account in
-        preparedCodexAccount(
-            from: account,
-            preservingRateLimitStateFrom: persistedAccounts
-        )
-    }
-    let activeAccountKey = snapshot.activeAccountID.map {
-        CodexAccount.normalizedEmail($0.rawValue)
-    }
-    var accounts = auth.persistedAccounts
-    for observedAccount in observedAccounts {
-        if let index = accounts.firstIndex(where: {
-            $0.accountKey == observedAccount.accountKey
-        }) {
-            accounts[index].apply(savedAccountPayload(from: observedAccount))
-        } else {
-            accounts.insert(observedAccount, at: 0)
-        }
-    }
-    auth.applyPersistedAccountStates(
-        accounts.map(savedAccountPayload(from:)),
-        activeAccountKey: activeAccountKey
-    )
-    auth.selectPersistedAccount(activeAccountKey)
-    auth.updatePhase(.signedOut)
 }
 
 @MainActor
