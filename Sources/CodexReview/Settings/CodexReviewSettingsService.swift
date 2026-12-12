@@ -6,21 +6,7 @@ package protocol CodexReviewSettingsBackend: AnyObject {
 
     func refreshSettings() async throws -> CodexReviewSettings.Snapshot
 
-    func updateSettingsModel(
-        _ model: String?,
-        reasoningEffort: CodexReviewSettings.ReasoningEffort?,
-        persistReasoningEffort: Bool,
-        serviceTier: CodexReviewSettings.ServiceTier?,
-        persistServiceTier: Bool
-    ) async throws
-
-    func updateSettingsReasoningEffort(
-        _ reasoningEffort: CodexReviewSettings.ReasoningEffort?
-    ) async throws
-
-    func updateSettingsServiceTier(
-        _ serviceTier: CodexReviewSettings.ServiceTier?
-    ) async throws
+    func updateSettings(_ edits: [CodexReviewSettings.Edit]) async throws
 }
 
 @MainActor
@@ -717,61 +703,38 @@ package final class CodexReviewSettingsService {
             settingsStore: settingsStore
         )
         settingsStore.applyNormalizedSelection(candidate, catalog: settingsStore.models)
-        let triggers = settingsStore.selectionTriggers(
-            previous: previous,
-            candidate: candidate
-        )
-        guard triggers.isEmpty == false else {
-            return nil
+        var edits: [CodexReviewSettings.Edit] = []
+        if previous.model != candidate.model {
+            edits.append(.model(candidate.model))
+        }
+        if previous.reasoningEffort != candidate.reasoningEffort {
+            edits.append(.reasoningEffort(candidate.reasoningEffort))
+        }
+        if previous.serviceTier != candidate.serviceTier {
+            edits.append(.serviceTier(candidate.serviceTier))
         }
 
-        var appliedSelection = previous
-        for trigger in triggers {
-            if let error = await persistSelectionChange(
-                trigger: trigger,
-                previous: appliedSelection,
-                candidate: candidate
-            ) {
+        // A model change and its dependent overrides must reach Codex in one write.
+        let batches = previous.model != candidate.model ? [edits] : edits.map { [$0] }
+        var persisted = settingsStore.snapshot(selection: previous)
+        for batch in batches {
+            settingsStore.beginLoading()
+            do {
+                try await backend.updateSettings(batch)
+                persisted.apply(batch)
+                lastPersistedSelection = .init(
+                    model: persisted.model,
+                    reasoningEffort: persisted.reasoningEffort,
+                    serviceTier: persisted.serviceTier
+                )
+                settingsStore.finishLoading(errorMessage: nil)
+            } catch {
+                settingsStore.apply(snapshot: persisted)
+                settingsStore.finishLoading(errorMessage: error.localizedDescription)
                 return error
             }
-            appliedSelection = settingsStore.selectionAfterPersisting(
-                trigger: trigger,
-                previous: appliedSelection,
-                candidate: candidate
-            )
         }
         return nil
-    }
-
-    private func persistSelectionChange(
-        trigger: SettingsStore.SelectionTrigger,
-        previous: SettingsStore.Selection,
-        candidate: SettingsStore.Selection
-    ) async -> (any Error)? {
-        guard let settingsStore else {
-            return RuntimeCutoverError.settingsStoreUnavailable
-        }
-
-        settingsStore.beginLoading()
-        do {
-            try await persistSelection(
-                trigger: trigger,
-                previous: previous,
-                candidate: candidate
-            )
-            lastPersistedSelection = settingsStore.selectionAfterPersisting(
-                trigger: trigger,
-                previous: previous,
-                candidate: candidate
-            )
-            settingsStore.finishLoading(errorMessage: nil)
-            return nil
-        } catch {
-            settingsStore.apply(snapshot: settingsStore.snapshot(selection: previous))
-            lastPersistedSelection = previous
-            settingsStore.finishLoading(errorMessage: error.localizedDescription)
-            return error
-        }
     }
 
     private func applySelectionIntent(
@@ -924,26 +887,5 @@ package final class CodexReviewSettingsService {
             throw RuntimeCutoverError.staleToken
         }
         return priorErrorMessage
-    }
-
-    private func persistSelection(
-        trigger: SettingsStore.SelectionTrigger,
-        previous: SettingsStore.Selection,
-        candidate: SettingsStore.Selection
-    ) async throws {
-        switch trigger {
-        case .model:
-            try await backend.updateSettingsModel(
-                candidate.model,
-                reasoningEffort: candidate.reasoningEffort,
-                persistReasoningEffort: previous.reasoningEffort != candidate.reasoningEffort,
-                serviceTier: candidate.serviceTier,
-                persistServiceTier: previous.serviceTier != candidate.serviceTier
-            )
-        case .reasoningEffort:
-            try await backend.updateSettingsReasoningEffort(candidate.reasoningEffort)
-        case .serviceTier:
-            try await backend.updateSettingsServiceTier(candidate.serviceTier)
-        }
     }
 }

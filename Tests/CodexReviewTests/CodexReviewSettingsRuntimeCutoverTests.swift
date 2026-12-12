@@ -7,7 +7,7 @@ import CodexReviewTesting
 struct CodexReviewSettingsRuntimeCutoverTests {
     @Test func cutoverDrainsAdmittedWriteAndReplaysDeferredEditAndRefresh() async throws {
         let initial = settingsSnapshot(model: "initial-model")
-        let backend = FakeCodexReviewBackend(settings: backendSnapshot(initial))
+        let backend = FakeCodexReviewBackend(settings: initial)
         let store = makeStore(initial: initial, backend: backend)
         let updateGate = AsyncGate()
         await backend.holdNextSettingsUpdate(with: updateGate)
@@ -46,7 +46,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
 
     @Test func failedAdmittedWriteTerminatesBeforeSnapshotBecomesRollbackBaseline() async throws {
         let initial = settingsSnapshot(model: "runtime-model", reasoningEffort: .high, serviceTier: .fast)
-        let backend = FakeCodexReviewBackend(settings: backendSnapshot(initial))
+        let backend = FakeCodexReviewBackend(settings: initial)
         let store = makeStore(initial: initial, backend: backend)
         let updateGate = AsyncGate()
         await backend.holdNextSettingsUpdate(with: updateGate)
@@ -92,7 +92,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
 
     @Test func intentionalCancellationDuringPreparedCutoverDoesNotSurfaceAnError() async throws {
         let initial = settingsSnapshot(model: "initial-model")
-        let backend = FakeCodexReviewBackend(settings: backendSnapshot(initial))
+        let backend = FakeCodexReviewBackend(settings: initial)
         let store = makeStore(initial: initial, backend: backend)
         let updateGate = AsyncGate()
         await backend.holdNextSettingsUpdate(with: updateGate)
@@ -119,7 +119,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
 
     @Test func intentionalCancellationPreservesAnUnrelatedSettingsError() async throws {
         let initial = settingsSnapshot(model: "initial-model")
-        let backend = FakeCodexReviewBackend(settings: backendSnapshot(initial))
+        let backend = FakeCodexReviewBackend(settings: initial)
         let store = makeStore(initial: initial, backend: backend)
         await backend.failNextSettingsUpdate(message: "Existing settings failure.")
         await store.updateSettingsModel("rejected-model")
@@ -134,7 +134,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
 
     @Test func canceledCutoverReplaysDeferredRawIntentsOnceAfterNextCommit() async throws {
         let initial = settingsSnapshot(model: "initial-model")
-        let backend = FakeCodexReviewBackend(settings: backendSnapshot(initial))
+        let backend = FakeCodexReviewBackend(settings: initial)
         let store = makeStore(initial: initial, backend: backend)
         let canceledToken = try await store.settingsService.beginRuntimeCutover()
 
@@ -159,7 +159,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
 
     @Test func callerCancellationCannotCancelOwnedCommitReplay() async throws {
         let initial = settingsSnapshot(model: "initial-model")
-        let backend = FakeCodexReviewBackend(settings: backendSnapshot(initial))
+        let backend = FakeCodexReviewBackend(settings: initial)
         let store = makeStore(initial: initial, backend: backend)
         let token = try await store.settingsService.beginRuntimeCutover()
         await store.updateSettingsModel("deferred-model")
@@ -215,7 +215,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
 
     @Test func queuedSubmissionCannotTakeCommitOwnedDrain() async throws {
         let initial = settingsSnapshot(model: "initial-model")
-        let backend = FakeCodexReviewBackend(settings: backendSnapshot(initial))
+        let backend = FakeCodexReviewBackend(settings: initial)
         let store = makeStore(initial: initial, backend: backend)
         let token = try await store.settingsService.beginRuntimeCutover()
         let replayGate = AsyncGate()
@@ -246,7 +246,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
     @Test func completedCommitCannotOverwriteSuccessorOperation() async throws {
         let initial = settingsSnapshot(model: "initial-model")
         let secondPublished = settingsSnapshot(model: "first-model")
-        let backend = FakeCodexReviewBackend(settings: backendSnapshot(initial))
+        let backend = FakeCodexReviewBackend(settings: initial)
         let store = makeStore(initial: initial, backend: backend)
         let firstToken = try await store.settingsService.beginRuntimeCutover()
         await store.updateSettingsModel("first-model")
@@ -304,7 +304,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
 
     @Test func genuineCommitReplayFailureRequeuesAndReprojectsRawIntent() async throws {
         let initial = settingsSnapshot(model: "initial-model")
-        let backend = FakeCodexReviewBackend(settings: backendSnapshot(initial))
+        let backend = FakeCodexReviewBackend(settings: initial)
         let store = makeStore(initial: initial, backend: backend)
         let token = try await store.settingsService.beginRuntimeCutover()
         await store.updateSettingsModel("deferred-model")
@@ -340,7 +340,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
 
     @Test func backendCommitCancellationRequeuesIntentForRecovery() async throws {
         let initial = settingsSnapshot(model: "initial-model")
-        let backend = FakeCodexReviewBackend(settings: backendSnapshot(initial))
+        let backend = FakeCodexReviewBackend(settings: initial)
         let store = makeStore(initial: initial, backend: backend)
         let token = try await store.settingsService.beginRuntimeCutover()
         await store.updateSettingsModel("deferred-model")
@@ -363,11 +363,11 @@ struct CodexReviewSettingsRuntimeCutoverTests {
 
     @Test func cancellationTokenMisuseIsTypedAndNeverMutatesState() async throws {
         let initial = settingsSnapshot(model: "initial-model")
-        let backend = FakeCodexReviewBackend(settings: backendSnapshot(initial))
+        let backend = FakeCodexReviewBackend(settings: initial)
         let store = makeStore(initial: initial, backend: backend)
         let otherStore = makeStore(
             initial: initial,
-            backend: FakeCodexReviewBackend(settings: backendSnapshot(initial))
+            backend: FakeCodexReviewBackend(settings: initial)
         )
         let token = try await store.settingsService.beginRuntimeCutover()
         let tokenCopy = token
@@ -397,7 +397,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
             model: "initial-model",
             models: [model("initial-model", reasoning: [.high], tiers: [.fast])]
         )
-        let backend = FakeCodexReviewBackend(settings: backendSnapshot(initial))
+        let backend = FakeCodexReviewBackend(settings: initial)
         let store = makeStore(initial: initial, backend: backend)
         let token = try await store.settingsService.beginRuntimeCutover()
 
@@ -416,7 +416,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
                 model("next-model", reasoning: [.medium], tiers: []),
             ]
         )
-        await backend.setSettingsSnapshot(backendSnapshot(published))
+        await backend.setSettingsSnapshot(published)
         let replayGate = AsyncGate()
         await backend.holdNextSettingsUpdate(with: replayGate)
         let commit = Task { @MainActor in
@@ -465,7 +465,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
                 model("final-model", reasoning: [.high], tiers: [.fast]),
             ]
         )
-        let backend = FakeCodexReviewBackend(settings: backendSnapshot(initial))
+        let backend = FakeCodexReviewBackend(settings: initial)
         let store = makeStore(initial: initial, backend: backend)
         let token = try await store.settingsService.beginRuntimeCutover()
         await store.updateSettingsReasoningEffort(.high)
@@ -480,7 +480,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
                 model("final-model", reasoning: [.high], tiers: [.fast]),
             ]
         )
-        await backend.setSettingsSnapshot(backendSnapshot(published))
+        await backend.setSettingsSnapshot(published)
         let replayGate = AsyncGate()
         await backend.holdNextSettingsUpdate(with: replayGate)
         let commit = Task { @MainActor in
@@ -493,8 +493,8 @@ struct CodexReviewSettingsRuntimeCutoverTests {
 
         let persisted = await backend.settingsSnapshot()
         #expect(persisted.model == "final-model")
-        #expect(persisted.reasoningEffort == "high")
-        #expect(persisted.serviceTier == "fast")
+        #expect(persisted.reasoningEffort == .high)
+        #expect(persisted.serviceTier == .fast)
         #expect(store.settings.selectedModel == "final-model")
         #expect(store.settings.selectedReasoningEffort == .high)
         #expect(store.settings.selectedServiceTier == .fast)
@@ -503,11 +503,11 @@ struct CodexReviewSettingsRuntimeCutoverTests {
 
     @Test func tokenMisuseNeverMutatesState() async throws {
         let initial = settingsSnapshot(model: "initial-model")
-        let backend = FakeCodexReviewBackend(settings: backendSnapshot(initial))
+        let backend = FakeCodexReviewBackend(settings: initial)
         let store = makeStore(initial: initial, backend: backend)
         let otherStore = makeStore(
             initial: initial,
-            backend: FakeCodexReviewBackend(settings: backendSnapshot(initial))
+            backend: FakeCodexReviewBackend(settings: initial)
         )
         let token = try await store.settingsService.beginRuntimeCutover()
         let tokenCopy = token
@@ -570,7 +570,7 @@ private func expectDeferredSelection(_ edits: [DeferredSelectionEdit]) async thr
             model("final-model", reasoning: [.high], tiers: [.fast]),
         ]
     )
-    let backend = FakeCodexReviewBackend(settings: backendSnapshot(initial))
+    let backend = FakeCodexReviewBackend(settings: initial)
     let store = makeStore(initial: initial, backend: backend)
     let token = try await store.settingsService.beginRuntimeCutover()
     for edit in edits {
@@ -587,13 +587,13 @@ private func expectDeferredSelection(_ edits: [DeferredSelectionEdit]) async thr
             model("final-model", reasoning: [.high], tiers: [.fast]),
         ]
     )
-    await backend.setSettingsSnapshot(backendSnapshot(published))
+    await backend.setSettingsSnapshot(published)
     try await store.settingsService.commitRuntimeSnapshot(token: token, snapshot: published)
 
     let persisted = await backend.settingsSnapshot()
     #expect(persisted.model == "final-model")
-    #expect(persisted.reasoningEffort == "high")
-    #expect(persisted.serviceTier == "fast")
+    #expect(persisted.reasoningEffort == .high)
+    #expect(persisted.serviceTier == .fast)
     #expect(store.settings.selectedModel == "final-model")
     #expect(store.settings.selectedReasoningEffort == .high)
     #expect(store.settings.selectedServiceTier == .fast)
@@ -603,9 +603,7 @@ private func expectDeferredSelection(_ edits: [DeferredSelectionEdit]) async thr
         Issue.record("Expected one composed settings write.")
         return
     }
-    #expect(change.updatesModel)
-    #expect(change.updatesReasoningEffort)
-    #expect(change.updatesServiceTier)
+    #expect(change == [.model("final-model"), .reasoningEffort(.high), .serviceTier(.fast)])
 }
 private extension FakeCodexReviewBackend.Command {
     var isSettingsRead: Bool {
@@ -642,18 +640,6 @@ private func waitForCutoverStatus(
         await Task.yield()
     }
     Issue.record("Settings runtime cutover did not reach \(expected).")
-}
-
-private func backendSnapshot(
-    _ snapshot: CodexReviewSettings.Snapshot
-) -> CodexReviewBackendModel.Settings.Snapshot {
-    .init(
-        model: snapshot.model,
-        fallbackModel: snapshot.fallbackModel,
-        reasoningEffort: snapshot.reasoningEffort?.rawValue,
-        serviceTier: snapshot.serviceTier?.rawValue,
-        models: snapshot.models
-    )
 }
 
 private func settingsSnapshot(

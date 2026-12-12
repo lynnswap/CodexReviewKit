@@ -1843,8 +1843,8 @@ struct AppServerClientTests {
 
         #expect(settings.model == "gpt-5.6-sol")
         #expect(settings.fallbackModel == "gpt-5")
-        #expect(settings.reasoningEffort == "ultra")
-        #expect(settings.serviceTier == "ultrafast")
+        #expect(settings.reasoningEffort == .ultra)
+        #expect(settings.serviceTier?.rawValue == "ultrafast")
         #expect(settings.models.map(\.model) == ["gpt-5.6-sol"])
         #expect(settings.models.first?.supportedReasoningEfforts.map(\.reasoningEffort.rawValue) == [
             "low", "medium", "high", "xhigh", "max", "ultra", "future-effort",

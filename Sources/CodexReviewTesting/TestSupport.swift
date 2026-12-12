@@ -218,7 +218,7 @@ private func withFakeBackendTimeout(
 package actor FakeCodexReviewBackend: CodexReviewBackend {
     package enum Command: Equatable, Sendable {
         case readSettings
-        case applySettings(CodexReviewBackendModel.Settings.Change)
+        case applySettings([CodexReviewSettings.Edit])
         case readAuth
         case startLogin(CodexReviewBackendModel.Login.Request)
         case cancelLogin(CodexReviewBackendModel.Login.Challenge)
@@ -232,7 +232,7 @@ package actor FakeCodexReviewBackend: CodexReviewBackend {
         case cleanupReview(CodexReviewBackendModel.Review.Run)
     }
 
-    private var settings: CodexReviewBackendModel.Settings.Snapshot
+    private var settings: CodexReviewSettings.Snapshot
     private var settingsUpdateFailureMessage: String?
     private var settingsUpdateIsCancelled = false
     private var settingsUpdateGate: AsyncGate?
@@ -278,7 +278,7 @@ package actor FakeCodexReviewBackend: CodexReviewBackend {
     }
 
     package init(
-        settings: CodexReviewBackendModel.Settings.Snapshot = .init(),
+        settings: CodexReviewSettings.Snapshot = .init(),
         auth: CodexReviewBackendModel.Auth.Snapshot = .init(),
         nextRun: CodexReviewBackendModel.Review.Run = .init(threadID: "thread-1", turnID: "turn-1", reviewThreadID: "review-thread-1")
     ) {
@@ -338,11 +338,11 @@ package actor FakeCodexReviewBackend: CodexReviewBackend {
         await settingsUpdateStartedGate.wait()
     }
 
-    package func settingsSnapshot() -> CodexReviewBackendModel.Settings.Snapshot {
+    package func settingsSnapshot() -> CodexReviewSettings.Snapshot {
         settings
     }
 
-    package func setSettingsSnapshot(_ snapshot: CodexReviewBackendModel.Settings.Snapshot) {
+    package func setSettingsSnapshot(_ snapshot: CodexReviewSettings.Snapshot) {
         settings = snapshot
     }
 
@@ -535,13 +535,13 @@ package actor FakeCodexReviewBackend: CodexReviewBackend {
         }
     }
 
-    package func readSettings() async throws -> CodexReviewBackendModel.Settings.Snapshot {
+    package func readSettings() async throws -> CodexReviewSettings.Snapshot {
         commands.append(.readSettings)
         return settings
     }
 
-    package func applySettings(_ change: CodexReviewBackendModel.Settings.Change) async throws -> CodexReviewBackendModel.Settings.Snapshot {
-        commands.append(.applySettings(change))
+    package func applySettings(_ edits: [CodexReviewSettings.Edit]) async throws -> CodexReviewSettings.Snapshot {
+        commands.append(.applySettings(edits))
         await settingsUpdateStartedGate.open()
         await settingsUpdateGate?.waitIgnoringCancellation()
         settingsUpdateGate = nil
@@ -558,13 +558,7 @@ package actor FakeCodexReviewBackend: CodexReviewBackend {
             self.settingsUpdateFailureMessage = nil
             throw FakeCodexReviewBackendError(message: settingsUpdateFailureMessage)
         }
-        settings = .init(
-            model: change.updatesModel ? change.model : settings.model,
-            fallbackModel: settings.fallbackModel,
-            reasoningEffort: change.updatesReasoningEffort ? change.reasoningEffort : settings.reasoningEffort,
-            serviceTier: change.updatesServiceTier ? change.serviceTier : settings.serviceTier,
-            models: settings.models
-        )
+        settings.apply(edits)
         return settings
     }
 
@@ -1244,7 +1238,7 @@ package final class TestingCodexReviewStoreBackend: CodexReviewStoreBackend {
             self.runtimePreparationFailureMessage = nil
             throw FakeCodexReviewBackendError(message: runtimePreparationFailureMessage)
         }
-        let settings = try await monitoredSettingsSnapshot()
+        let settings = try await reviewBackend.readSettings()
         currentSettingsSnapshot = settings
         return PreparedRuntime(
             snapshot: .init(
@@ -1582,50 +1576,12 @@ package final class TestingCodexReviewStoreBackend: CodexReviewStoreBackend {
     }
 
     package func refreshSettings() async throws -> CodexReviewSettings.Snapshot {
-        currentSettingsSnapshot = try await monitoredSettingsSnapshot()
+        currentSettingsSnapshot = try await reviewBackend.readSettings()
         return currentSettingsSnapshot
     }
 
-    private func monitoredSettingsSnapshot() async throws -> CodexReviewSettings.Snapshot {
-        let snapshot = try await reviewBackend.readSettings()
-        return .init(
-            model: snapshot.model,
-            fallbackModel: snapshot.fallbackModel,
-            reasoningEffort: snapshot.reasoningEffort.flatMap(CodexReviewSettings.ReasoningEffort.init(rawValue:)),
-            serviceTier: snapshot.serviceTier.flatMap(CodexReviewSettings.ServiceTier.init(rawValue:)),
-            models: snapshot.models
-        )
-    }
-
-    package func updateSettingsModel(
-        _ model: String?,
-        reasoningEffort: CodexReviewSettings.ReasoningEffort?,
-        persistReasoningEffort: Bool,
-        serviceTier: CodexReviewSettings.ServiceTier?,
-        persistServiceTier: Bool
-    ) async throws {
-        var change = CodexReviewBackendModel.Settings.Change(model: model, updatesModel: true)
-        if persistReasoningEffort {
-            change.reasoningEffort = reasoningEffort?.rawValue
-            change.updatesReasoningEffort = true
-        }
-        if persistServiceTier {
-            change.serviceTier = serviceTier?.rawValue
-            change.updatesServiceTier = true
-        }
-        _ = try await reviewBackend.applySettings(change)
-    }
-
-    package func updateSettingsReasoningEffort(
-        _ reasoningEffort: CodexReviewSettings.ReasoningEffort?
-    ) async throws {
-        _ = try await reviewBackend.applySettings(.init(reasoningEffort: reasoningEffort?.rawValue, updatesReasoningEffort: true))
-    }
-
-    package func updateSettingsServiceTier(
-        _ serviceTier: CodexReviewSettings.ServiceTier?
-    ) async throws {
-        _ = try await reviewBackend.applySettings(.init(serviceTier: serviceTier?.rawValue, updatesServiceTier: true))
+    package func updateSettings(_ edits: [CodexReviewSettings.Edit]) async throws {
+        currentSettingsSnapshot = try await reviewBackend.applySettings(edits)
     }
 }
 

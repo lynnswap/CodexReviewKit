@@ -7481,14 +7481,8 @@ final class AuthActionBackend: PreviewCodexReviewStoreBackend {
 
 @MainActor
 final class BlockingSettingsBackend: PreviewCodexReviewStoreBackend {
-    struct ModelUpdateCall: Equatable {
-        let model: String?
-        let reasoningEffort: CodexReviewSettings.ReasoningEffort?
-        let serviceTier: CodexReviewSettings.ServiceTier?
-    }
-
     private(set) var refreshCallCount = 0
-    private(set) var modelUpdateCalls: [ModelUpdateCall] = []
+    private(set) var modelUpdateCalls: [String?] = []
     private(set) var reasoningUpdateCalls: [CodexReviewSettings.ReasoningEffort?] = []
     private(set) var serviceTierUpdateCalls: [CodexReviewSettings.ServiceTier?] = []
 
@@ -7526,53 +7520,28 @@ final class BlockingSettingsBackend: PreviewCodexReviewStoreBackend {
         return currentSettingsSnapshot
     }
 
-    override func updateSettingsModel(
-        _ model: String?,
-        reasoningEffort: CodexReviewSettings.ReasoningEffort?,
-        persistReasoningEffort: Bool,
-        serviceTier: CodexReviewSettings.ServiceTier?,
-        persistServiceTier: Bool
-    ) async throws {
-        modelUpdateCalls.append(
-            .init(
-                model: model,
-                reasoningEffort: reasoningEffort,
-                serviceTier: serviceTier
-            )
-        )
-        currentSettingsSnapshot.model = model
-        if persistReasoningEffort {
-            currentSettingsSnapshot.reasoningEffort = reasoningEffort
+    override func updateSettings(_ edits: [CodexReviewSettings.Edit]) async throws {
+        try await super.updateSettings(edits)
+        switch edits.first {
+        case .model(let model):
+            modelUpdateCalls.append(model)
+            if shouldBlockNextModelUpdate {
+                shouldBlockNextModelUpdate = false
+                await blockedModelUpdateStartedGate.open()
+                await blockedModelUpdateResumeGate.wait()
+            }
+        case .reasoningEffort(let effort):
+            reasoningUpdateCalls.append(effort)
+            if shouldBlockNextReasoningUpdate {
+                shouldBlockNextReasoningUpdate = false
+                await blockedReasoningUpdateStartedGate.open()
+                await blockedReasoningUpdateResumeGate.wait()
+            }
+        case .serviceTier(let tier):
+            serviceTierUpdateCalls.append(tier)
+        case nil:
+            Issue.record("Empty settings write")
         }
-        if persistServiceTier {
-            currentSettingsSnapshot.serviceTier = serviceTier
-        }
-
-        if shouldBlockNextModelUpdate {
-            shouldBlockNextModelUpdate = false
-            await blockedModelUpdateStartedGate.open()
-            await blockedModelUpdateResumeGate.wait()
-        }
-    }
-
-    override func updateSettingsReasoningEffort(
-        _ reasoningEffort: CodexReviewSettings.ReasoningEffort?
-    ) async throws {
-        reasoningUpdateCalls.append(reasoningEffort)
-        currentSettingsSnapshot.reasoningEffort = reasoningEffort
-
-        if shouldBlockNextReasoningUpdate {
-            shouldBlockNextReasoningUpdate = false
-            await blockedReasoningUpdateStartedGate.open()
-            await blockedReasoningUpdateResumeGate.wait()
-        }
-    }
-
-    override func updateSettingsServiceTier(
-        _ serviceTier: CodexReviewSettings.ServiceTier?
-    ) async throws {
-        serviceTierUpdateCalls.append(serviceTier)
-        currentSettingsSnapshot.serviceTier = serviceTier
     }
 
     func blockNextRefresh() {

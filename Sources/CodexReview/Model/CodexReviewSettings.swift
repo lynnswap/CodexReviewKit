@@ -1,6 +1,12 @@
 import Foundation
 
-package enum CodexReviewSettings {}
+package enum CodexReviewSettings {
+    package enum Edit: Equatable, Sendable {
+        case model(String?)
+        case reasoningEffort(ReasoningEffort?)
+        case serviceTier(ServiceTier?)
+    }
+}
 
 package extension CodexReviewSettings {
 struct ReasoningEffort: RawRepresentable, Codable, Hashable, Sendable {
@@ -336,4 +342,16 @@ struct Snapshot: Equatable, Sendable {
         self.models = models
     }
 }
+}
+
+package extension CodexReviewSettings.Snapshot {
+    mutating func apply(_ edits: [CodexReviewSettings.Edit]) {
+        for edit in edits {
+            switch edit {
+            case .model(let value): model = value
+            case .reasoningEffort(let value): reasoningEffort = value
+            case .serviceTier(let value): serviceTier = value
+            }
+        }
+    }
 }

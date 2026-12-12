@@ -10,12 +10,6 @@ package final class SettingsStore {
         let serviceTier: CodexReviewSettings.ServiceTier?
     }
 
-    package enum SelectionTrigger {
-        case model
-        case reasoningEffort
-        case serviceTier
-    }
-
     package private(set) var selectedModel: String?
     package private(set) var selectedReasoningEffort: CodexReviewSettings.ReasoningEffort?
     package private(set) var selectedServiceTier: CodexReviewSettings.ServiceTier?
@@ -194,45 +188,5 @@ package final class SettingsStore {
         selectedModel = selection.model
         selectedReasoningEffort = selection.reasoningEffort
         selectedServiceTier = selection.serviceTier
-    }
-
-    package func selectionTriggers(
-        previous: Selection,
-        candidate: Selection
-    ) -> [SelectionTrigger] {
-        if previous.model != candidate.model {
-            return [.model]
-        }
-        var triggers: [SelectionTrigger] = []
-        if previous.reasoningEffort != candidate.reasoningEffort {
-            triggers.append(.reasoningEffort)
-        }
-        if previous.serviceTier != candidate.serviceTier {
-            triggers.append(.serviceTier)
-        }
-        return triggers
-    }
-
-    package func selectionAfterPersisting(
-        trigger: SelectionTrigger,
-        previous: Selection,
-        candidate: Selection
-    ) -> Selection {
-        switch trigger {
-        case .model:
-            return candidate
-        case .reasoningEffort:
-            return .init(
-                model: previous.model,
-                reasoningEffort: candidate.reasoningEffort,
-                serviceTier: previous.serviceTier
-            )
-        case .serviceTier:
-            return .init(
-                model: previous.model,
-                reasoningEffort: previous.reasoningEffort,
-                serviceTier: candidate.serviceTier
-            )
-        }
     }
 }
