@@ -9,14 +9,6 @@ final class ReviewMonitorTransportViewController: NSViewController {
         case workspaceSection(String)
     }
 
-    private struct LogEntryRenderSignature: Equatable, Sendable {
-        var entry: ReviewLogEntry
-
-        init(_ entry: ReviewLogEntry) {
-            self.entry = entry
-        }
-    }
-
     private let uiState: ReviewMonitorUIState
     private let store: CodexReviewStore
     private let logScrollView = ReviewMonitorLogScrollView()
@@ -32,11 +24,7 @@ final class ReviewMonitorTransportViewController: NSViewController {
     private var displayedSelection: DisplayedSelection?
     private var logScrollTargetsByJobID: [String: ReviewMonitorLogScrollView.ScrollRestorationTarget] = [:]
     private var logRenderTask: Task<Void, Never>?
-    private var logRenderGeneration: UInt64 = 0
-    private var appliedLogRenderGeneration: UInt64 = 0
-    private var appliedLogEntrySignatures: [LogEntryRenderSignature] = []
-    private var appliedLogTerminal: ReviewTerminalRecord?
-    private var hasAppliedBoundJobLog = false
+    private var appliedLogPrefix: (replacementCount: UInt64, count: Int)?
 
     init(store: CodexReviewStore, uiState: ReviewMonitorUIState) {
         self.store = store
@@ -363,154 +351,62 @@ final class ReviewMonitorTransportViewController: NSViewController {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    @discardableResult
-    private func renderSelectedJobLog(
-        entries: [ReviewLogEntry],
-        terminal: ReviewTerminalRecord?,
-        fallbackSummary: String,
-        targetSignatures: [LogEntryRenderSignature],
-        restorationTarget: ReviewMonitorLogScrollView.ScrollRestorationTarget,
-        allowIncrementalUpdate: Bool
-    ) -> Bool {
-        guard let boundJob else {
-            return false
-        }
-
-        logRenderGeneration &+= 1
-        let generation = logRenderGeneration
-        let renderer = logRenderer
-        let jobID = boundJob.id
-        logRenderTask?.cancel()
-        logRenderTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let renderedDocument = await renderer.render(
-                entries: entries,
-                terminal: terminal,
-                fallbackSummary: fallbackSummary
-            )
-            await MainActor.run { [weak self] in
-                guard Task.isCancelled == false,
-                      let self,
-                      self.logRenderGeneration == generation,
-                      self.boundJob?.id == jobID
-                else {
-                    return
-                }
-                _ = self.logScrollView.render(
-                    sourceDocument: renderedDocument.source,
-                    displayDocument: renderedDocument.display,
-                    restoring: restorationTarget,
-                    allowIncrementalUpdate: allowIncrementalUpdate
-                )
-                self.appliedLogEntrySignatures = targetSignatures
-                self.appliedLogTerminal = terminal
-                self.appliedLogRenderGeneration = generation
-                self.hasAppliedBoundJobLog = true
-            }
-        }
-        return true
-    }
-
-    @discardableResult
-    private func renderSelectedJobLogAppend(
-        entries: [ReviewLogEntry],
-        sourceRange: Range<Int>,
-        targetSignatures: [LogEntryRenderSignature]
-    ) -> Bool {
-        guard let boundJob else {
-            return false
-        }
-
-        logRenderGeneration &+= 1
-        let generation = logRenderGeneration
-        let renderer = logRenderer
-        let jobID = boundJob.id
-        logRenderTask?.cancel()
-        logRenderTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let resolved: (
-                documents: [ReviewMonitorRenderedLogDocument],
-                signatures: [LogEntryRenderSignature]
-            )
-            if let documents = await renderer.appendSteps(entries: entries, sourceRange: sourceRange) {
-                resolved = (documents, targetSignatures)
-            } else {
-                guard let fallback = await MainActor.run(body: { [weak self] () -> (entries: [ReviewLogEntry], signatures: [LogEntryRenderSignature])? in
-                    guard Task.isCancelled == false,
-                          let self,
-                          self.logRenderGeneration == generation,
-                          self.boundJob?.id == jobID,
-                          let entries = self.boundJob?.logEntries
-                    else {
-                        return nil
-                    }
-                    return (entries, entries.map(LogEntryRenderSignature.init))
-                }) else {
-                    return
-                }
-                let document = await renderer.render(entries: fallback.entries)
-                resolved = ([document], fallback.signatures)
-            }
-            await MainActor.run { [weak self] in
-                guard Task.isCancelled == false,
-                      let self,
-                      self.logRenderGeneration == generation,
-                      self.boundJob?.id == jobID
-                else {
-                    return
-                }
-                for document in resolved.documents {
-                    _ = self.logScrollView.render(
-                        sourceDocument: document.source,
-                        displayDocument: document.display,
-                        restoring: self.logScrollView.currentScrollRestorationTarget,
-                        allowIncrementalUpdate: true
-                    )
-                }
-                self.appliedLogEntrySignatures = resolved.signatures
-                self.appliedLogTerminal = nil
-                self.appliedLogRenderGeneration = generation
-                self.hasAppliedBoundJobLog = true
-            }
-        }
-        return true
-    }
-
-    @discardableResult
     private func renderBoundJobLog(
         _ job: CodexReviewJob,
         restorationTarget: ReviewMonitorLogScrollView.ScrollRestorationTarget,
         allowIncrementalUpdate: Bool
-    ) -> Bool {
-        guard boundJob != nil else {
-            return false
-        }
-        let entries = job.logEntries
+    ) {
         let terminal = job.core.lifecycle.terminal
         let fallbackSummary = job.core.output.summary
-        let targetSignatures = entries.map(LogEntryRenderSignature.init)
-        if allowIncrementalUpdate,
-           hasAppliedBoundJobLog,
-           terminal == nil,
-           appliedLogTerminal == nil,
-           targetSignatures.starts(with: appliedLogEntrySignatures) {
-            let appendedStartIndex = appliedLogEntrySignatures.count
-            let appendedEntries = Array(entries.dropFirst(appendedStartIndex))
-            if appendedEntries.isEmpty {
-                return false
-            }
-            return renderSelectedJobLogAppend(
-                entries: appendedEntries,
-                sourceRange: appendedStartIndex..<entries.count,
-                targetSignatures: targetSignatures
-            )
+        let target = (replacementCount: job.logReplacementCount, count: job.logEntries.count)
+        let sourceRange: Range<Int>?
+        let entries: [ReviewLogEntry]
+        if allowIncrementalUpdate, terminal == nil, let appliedLogPrefix,
+           appliedLogPrefix.replacementCount == target.replacementCount {
+            guard appliedLogPrefix.count < target.count else { return }
+            sourceRange = appliedLogPrefix.count..<target.count
+            entries = Array(job.logEntries.dropFirst(appliedLogPrefix.count))
+        } else {
+            sourceRange = nil
+            entries = job.logEntries
         }
-        return renderSelectedJobLog(
-            entries: entries,
-            terminal: terminal,
-            fallbackSummary: fallbackSummary,
-            targetSignatures: targetSignatures,
-            restorationTarget: restorationTarget,
-            allowIncrementalUpdate: allowIncrementalUpdate
-        )
+
+        logRenderTask?.cancel()
+        let renderer = logRenderer
+        logRenderTask = Task(priority: .userInitiated) { [weak self] in
+            let documents: [ReviewMonitorRenderedLogDocument]
+            if let sourceRange {
+                guard let steps = await renderer.appendSteps(entries: entries, sourceRange: sourceRange) else {
+                    guard !Task.isCancelled, let self, self.boundJob === job else { return }
+                    self.appliedLogPrefix = nil
+                    self.renderBoundJobLog(
+                        job,
+                        restorationTarget: self.logScrollView.currentScrollRestorationTarget,
+                        allowIncrementalUpdate: true
+                    )
+                    return
+                }
+                documents = steps
+            } else {
+                documents = [await renderer.render(
+                    entries: entries,
+                    terminal: terminal,
+                    fallbackSummary: fallbackSummary
+                )]
+            }
+
+            guard !Task.isCancelled, let self, self.boundJob === job else { return }
+            for document in documents {
+                _ = self.logScrollView.render(
+                    sourceDocument: document.source,
+                    displayDocument: document.display,
+                    restoring: sourceRange == nil ? restorationTarget : self.logScrollView.currentScrollRestorationTarget,
+                    allowIncrementalUpdate: allowIncrementalUpdate
+                )
+            }
+            self.appliedLogPrefix = terminal == nil ? target : nil
+            self.logRenderTask = nil
+        }
     }
 
     private func cacheBoundJobScrollTarget() {
@@ -523,11 +419,7 @@ final class ReviewMonitorTransportViewController: NSViewController {
     private func resetLogRenderer() {
         logRenderTask?.cancel()
         logRenderTask = nil
-        logRenderGeneration &+= 1
-        appliedLogRenderGeneration = logRenderGeneration
-        appliedLogEntrySignatures = []
-        appliedLogTerminal = nil
-        hasAppliedBoundJobLog = false
+        appliedLogPrefix = nil
         logRenderer = ReviewMonitorLogRenderer()
     }
 
@@ -927,7 +819,7 @@ extension ReviewMonitorTransportViewController {
     }
 
     var logRenderIsIdleForTesting: Bool {
-        appliedLogRenderGeneration == logRenderGeneration
+        logRenderTask == nil
     }
 
     var logFrameForTesting: NSRect {

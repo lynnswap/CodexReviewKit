@@ -976,36 +976,8 @@ struct Projection: Sendable {
         var metadata: ReviewLogEntry.Metadata?
     }
 
-    private struct EntrySignature: Equatable, Sendable {
-        var id: UUID
-        var kind: ReviewLogEntry.Kind
-        var audience: ReviewLogEntry.Audience
-        var groupID: String?
-        var replacesGroup: Bool
-        var textUTF16Length: Int
-        var textHash: Int
-        var metadataHash: Int?
-        var timestamp: Date
-
-        init(_ entry: ReviewLogEntry) {
-            var textHasher = Hasher()
-            textHasher.combine(entry.text)
-            if let metadata = entry.metadata {
-                var metadataHasher = Hasher()
-                metadataHasher.combine(metadata)
-                metadataHash = metadataHasher.finalize()
-            } else {
-                metadataHash = nil
-            }
-            self.id = entry.id
-            self.kind = entry.kind
-            self.audience = entry.audience
-            self.groupID = entry.groupID
-            self.replacesGroup = entry.replacesGroup
-            self.textUTF16Length = ReviewMonitorLog.Projection.utf16Length(entry.text)
-            self.textHash = textHasher.finalize()
-            self.timestamp = entry.timestamp
-        }
+    private static func matchesEntry(_ lhs: ReviewLogEntry, _ rhs: ReviewLogEntry) -> Bool {
+        lhs == rhs && hasIdenticalUTF16(lhs.text, rhs.text)
     }
 
     private enum AppendResult: Sendable {
@@ -1198,7 +1170,6 @@ struct Projection: Sendable {
 
     private struct State: Sendable {
         var entries: [ReviewLogEntry]
-        var entrySignatures: [EntrySignature]
         var terminalPresentation: ReviewMonitorTerminalPresentation?
         var blocks: [RenderedBlock]
         var indexByGroup: [GroupKey: Int]
@@ -1224,7 +1195,6 @@ struct Projection: Sendable {
         ) -> State {
             var state = State(
                 entries: entries,
-                entrySignatures: entries.map(EntrySignature.init),
                 terminalPresentation: terminalPresentation,
                 blocks: [],
                 indexByGroup: [:],
@@ -1282,14 +1252,12 @@ struct Projection: Sendable {
 
         private init(
             entries: [ReviewLogEntry],
-            entrySignatures: [EntrySignature],
             terminalPresentation: ReviewMonitorTerminalPresentation?,
             blocks: [RenderedBlock],
             indexByGroup: [GroupKey: Int],
             projection: Accumulator
         ) {
             self.entries = entries
-            self.entrySignatures = entrySignatures
             self.terminalPresentation = terminalPresentation
             self.blocks = blocks
             self.indexByGroup = indexByGroup
@@ -1298,7 +1266,6 @@ struct Projection: Sendable {
 
         mutating func append(_ entry: ReviewLogEntry) -> AppendResult {
             entries.append(entry)
-            entrySignatures.append(.init(entry))
 
             if let key = ReviewMonitorLog.Projection.mergeKey(for: entry) {
                 if let blockIndex = indexByGroup[key] {
@@ -1571,7 +1538,7 @@ struct Projection: Sendable {
     private var document = ReviewMonitorLog.Document()
 
     var entryCount: Int {
-        state.entrySignatures.count
+        state.entries.count
     }
 
     var currentDocument: ReviewMonitorLog.Document {
@@ -1587,13 +1554,13 @@ struct Projection: Sendable {
         terminal: ReviewTerminalRecord?,
         fallbackSummary: String? = nil
     ) -> ReviewMonitorLog.Document {
-        let entrySignatures = entries.map(EntrySignature.init)
         let terminalPresentation = Self.terminalPresentation(
             for: terminal,
             fallbackSummary: fallbackSummary
         )
-        guard entrySignatures != state.entrySignatures
-                || terminalPresentation != state.terminalPresentation
+        guard terminalPresentation != state.terminalPresentation
+                || entries.count != state.entries.count
+                || !entries.elementsEqual(state.entries, by: Self.matchesEntry)
         else {
             return document
         }
@@ -1602,8 +1569,8 @@ struct Projection: Sendable {
         let preferredChange: ReviewMonitorLog.Change?
         if terminalPresentation == nil,
            state.terminalPresentation == nil,
-           entrySignatures.count == state.entrySignatures.count + 1,
-           entrySignatures.dropLast().elementsEqual(state.entrySignatures),
+           entries.count == state.entries.count + 1,
+           entries.dropLast().elementsEqual(state.entries, by: Self.matchesEntry),
            let entry = entries.last {
             switch state.append(entry) {
             case .changed(let change):
@@ -1651,14 +1618,14 @@ struct Projection: Sendable {
         guard state.terminalPresentation == nil else {
             return nil
         }
-        guard sourceRange.lowerBound <= state.entrySignatures.count else {
+        guard sourceRange.lowerBound <= state.entries.count else {
             return nil
         }
-        guard state.entrySignatures.count < sourceRange.upperBound else {
+        guard state.entries.count < sourceRange.upperBound else {
             return document
         }
 
-        let skipCount = state.entrySignatures.count - sourceRange.lowerBound
+        let skipCount = state.entries.count - sourceRange.lowerBound
         guard skipCount >= 0,
               skipCount <= entries.count
         else {

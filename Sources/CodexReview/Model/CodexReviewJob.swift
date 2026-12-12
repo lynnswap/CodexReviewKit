@@ -32,6 +32,9 @@ public final class CodexReviewJob: Identifiable, Hashable {
     package var agentMessagesByItemID: [String: String]
     @ObservationIgnored
     package var completedAgentMessageItemIDs: Set<String>
+    // A replacement can be followed by appends before the next observation is delivered.
+    @ObservationIgnored
+    package private(set) var logReplacementCount: UInt64 = 0
     public private(set) var logEntries: [ReviewLogEntry]
 
     /// Renders the retained product transcript on demand.
@@ -127,7 +130,7 @@ public final class CodexReviewJob: Identifiable, Hashable {
     }
 
     package func replaceLogEntries(_ entries: [ReviewLogEntry]) {
-        logEntries = Self.trimmedEntries(entries)
+        setRetainedLog(Self.trimmedEntries(entries))
     }
 
     package func appendLogEntry(_ entry: ReviewLogEntry) {
@@ -152,8 +155,13 @@ public final class CodexReviewJob: Identifiable, Hashable {
     package func applyReviewLogLimit() -> Bool {
         let trimmed = Self.trimmedEntries(logEntries)
         guard trimmed != logEntries else { return false }
-        logEntries = trimmed
+        setRetainedLog(trimmed)
         return true
+    }
+
+    private func setRetainedLog(_ entries: [ReviewLogEntry]) {
+        logReplacementCount &+= 1
+        logEntries = entries
     }
 
     private nonisolated static func cappedBytes(in entries: [ReviewLogEntry]) -> Int {

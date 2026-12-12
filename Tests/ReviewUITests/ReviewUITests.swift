@@ -4788,6 +4788,11 @@ struct ReviewUITests {
         let selectedSnapshot = try await awaitTransportRender(transport)
         #expect(selectedSnapshot.title == nil)
         #expect(selectedSnapshot.summary == nil)
+        job.replaceLogEntries([.init(kind: .agentMessage, groupID: "new", text: "Replacement")])
+        job.appendLogEntry(.init(kind: .agentMessage, groupID: "new", text: " suffix"))
+        let runningSnapshot = try await awaitTransportRender(transport)
+        #expect(runningSnapshot.log == "Replacement suffix")
+
         job.updateStateForTesting(
             status: .succeeded,
             summary: "Review completed successfully."
