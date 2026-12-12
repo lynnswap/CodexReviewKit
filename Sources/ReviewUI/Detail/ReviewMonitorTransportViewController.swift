@@ -1215,6 +1215,10 @@ extension ReviewMonitorTransportViewController {
         logScrollView.selectedTextForTesting
     }
 
+    var logSelectionRectsForTesting: [NSRect] {
+        logScrollView.selectionRectsForTesting
+    }
+
     var logSelectedRangeForTesting: NSRange {
         logScrollView.selectedRangeForTesting
     }

@@ -413,7 +413,7 @@ final class ReviewMonitorLogDocumentView: NSView, NSUserInterfaceValidations, @p
             from: currentCommandOutputPanels,
             to: commandOutputPanels
         )
-        currentDecorations = document.decorations
+        currentDecorations = document.decorations.filter { decorationNeedsResolvedRect($0.style) }
         currentCommandOutputPanels = commandOutputPanels
         invalidateFinderStringMapping()
         if let append,
@@ -439,7 +439,6 @@ final class ReviewMonitorLogDocumentView: NSView, NSUserInterfaceValidations, @p
                 commandOutputPanels: commandOutputPanels
             )
         }
-        updateDecorationRects()
     }
 
     func updateFinderSupplement(_ document: ReviewMonitorLog.Document) {
@@ -1285,11 +1284,7 @@ final class ReviewMonitorLogDocumentView: NSView, NSUserInterfaceValidations, @p
         }
 
         isLayingOutViewport = true
-        defer {
-            isLayingOutViewport = false
-            updateSelectionRects()
-            updateDecorationRects()
-        }
+        defer { isLayingOutViewport = false }
 
         var iterations = 5
         repeat {
@@ -1352,7 +1347,6 @@ final class ReviewMonitorLogDocumentView: NSView, NSUserInterfaceValidations, @p
             textLayoutManager.textSelections = []
         }
         updateSelectionRects()
-        setNeedsDisplay(bounds)
         if isApplyingTextFinderSelection == false {
             onUserSelectionChanged?()
         }
@@ -1868,18 +1862,20 @@ final class ReviewMonitorLogDocumentView: NSView, NSUserInterfaceValidations, @p
 
     private func updateSelectionRects() {
         guard selectedRange.length > 0,
-              let textRange = textRange(for: selectedRange)
+              let viewport = textLayoutManager.textViewportLayoutController.viewportRange,
+              let selection = textRange(for: selectedRange),
+              let visibleSelection = selection.intersection(viewport),
+              !visibleSelection.isEmpty
         else {
             selectionView.selectionRects = []
             return
         }
 
-        textLayoutManager.ensureLayout(for: textRange)
         var rects: [NSRect] = []
         textLayoutManager.enumerateTextSegments(
-            in: textRange,
+            in: visibleSelection,
             type: .selection,
-            options: []
+            options: .rangeNotRequired
         ) { _, rect, _, _ in
             rects.append(rect.offsetBy(dx: textContainerInset.width, dy: textContainerInset.height))
             return true
@@ -1888,21 +1884,22 @@ final class ReviewMonitorLogDocumentView: NSView, NSUserInterfaceValidations, @p
     }
 
     private func updateDecorationRects() {
-        let visibleDecorations = currentDecorations.filter { decorationNeedsResolvedRect($0.style) }
-        guard visibleDecorations.isEmpty == false,
-              bounds.width > 0
+        guard !currentDecorations.isEmpty, bounds.width > 0,
+              let viewport = textLayoutManager.textViewportLayoutController.viewportRange
         else {
             decorationView.decorations = []
             return
         }
 
+        let visibleRange = nsRange(for: viewport)
         let horizontalInset = max(8, textContainerInset.width - 8)
         let verticalInset: CGFloat = 4
         let panelWidth = min(
             max(0, textContentView.bounds.width - horizontalInset * 2),
             textContainer.size.width + 16
         )
-        let resolved = visibleDecorations.compactMap { decoration -> ReviewMonitorLog.ResolvedDecoration? in
+        let resolved = currentDecorations.compactMap { decoration -> ReviewMonitorLog.ResolvedDecoration? in
+            guard NSIntersectionRange(decoration.range, visibleRange).length > 0 else { return nil }
             let segmentRects = rects(forCharacterRange: decoration.range).map(\.rectValue)
             guard var rect = segmentRects.first else {
                 return nil
@@ -2287,7 +2284,6 @@ final class ReviewMonitorLogDocumentView: NSView, NSUserInterfaceValidations, @p
 
     private func clampSelectedRange() {
         selectedRange = clamp(selectedRange)
-        updateSelectionRects()
     }
 
     private func clamp(_ range: NSRange) -> NSRange {
@@ -2507,9 +2503,6 @@ final class ReviewMonitorLogDocumentView: NSView, NSUserInterfaceValidations, @p
         }
         lastUsedFragmentViews.removeAll()
         syncContentSubviewFrames()
-        if let viewportRange = textViewportLayoutController.viewportRange {
-            textLayoutManager.ensureLayout(for: viewportRange)
-        }
         let heightChanged = updateEstimatedDocumentHeight()
         if heightChanged {
             onLayoutInvalidated?()
@@ -2562,6 +2555,10 @@ final class ReviewMonitorLogDocumentView: NSView, NSUserInterfaceValidations, @p
 #if DEBUG
 @MainActor
 extension ReviewMonitorLogDocumentView {
+    var selectionRectsForTesting: [NSRect] {
+        selectionView.selectionRects
+    }
+
     var selectedRangeForTesting: NSRange {
         selectedRange
     }

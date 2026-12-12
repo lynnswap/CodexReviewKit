@@ -5847,6 +5847,7 @@ struct ReviewUITests {
         #expect(bottomFragmentCount < 1_000)
         #expect(transport.logStaleFragmentViewCountForTesting == 0)
 
+        transport.selectAllLogForTesting()
         transport.scrollLogToTopForTesting()
         #expect(transport.logVisibleFragmentViewCountForTesting > 0)
         #expect(transport.logStaleFragmentViewCountForTesting == 0)
@@ -5855,6 +5856,13 @@ struct ReviewUITests {
         transport.scrollLogToOffsetForTesting(middleOffset)
         #expect(transport.logVisibleFragmentViewCountForTesting > 0)
         #expect(transport.logStaleFragmentViewCountForTesting == 0)
+
+        let rects = transport.logSelectionRectsForTesting
+        #expect(rects.count < 1_000)
+        #expect(rects.contains {
+            $0.minY >= middleOffset && $0.maxY <= middleOffset + transport.logViewportHeightForTesting
+        })
+        #expect(transport.logSelectedTextForTesting == longLog)
 
         transport.scrollLogToBottomForTesting()
         #expect(transport.logVisibleFragmentViewCountForTesting > 0)
