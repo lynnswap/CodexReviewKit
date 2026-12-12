@@ -23,7 +23,8 @@ actor ReviewMonitorLogRenderer {
         terminal: ReviewTerminalRecord?,
         fallbackSummary: String?
     ) -> ReviewMonitorRenderedLogDocument {
-        renderedDocument(from: projection.render(
+        guard !Task.isCancelled else { return currentRenderedDocument() }
+        return renderedDocument(from: projection.render(
             entries: entries,
             terminal: terminal,
             fallbackSummary: fallbackSummary
@@ -41,7 +42,7 @@ actor ReviewMonitorLogRenderer {
         entries: [ReviewLogEntry],
         sourceRange: Range<Int>
     ) -> [ReviewMonitorRenderedLogDocument]? {
-        guard sourceRange.lowerBound <= projection.entryCount else {
+        guard !Task.isCancelled, sourceRange.lowerBound <= projection.entryCount else {
             return nil
         }
         guard projection.entryCount < sourceRange.upperBound else {
