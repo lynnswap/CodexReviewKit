@@ -18,11 +18,13 @@ concurrency:
 jobs:
   package-tests:
     name: Swift Package Tests (macOS)
-    if: github.repository_id == '1244545898' && github.repository_owner_id == '350999201'
-    runs-on: xcode-runnerkit-public
+    runs-on: >-
+      ${{ github.repository_id == '1244545898' && github.repository_owner_id == '350999201' &&
+          'xcode-runnerkit-public' || 'xcode-27' }}
     timeout-minutes: 20
     steps:
       - name: Verify Xcode 27.3 in the public VM
+        if: runner.environment == 'self-hosted'
         run: xcodebuild -version | grep -Fx 'Xcode 27.3'
 
       - name: Checkout
@@ -174,12 +176,14 @@ jobs:
           "$RUNNER_TEMP/release-tests/bin/python3" -m unittest discover --start-directory scripts/tests --pattern 'test_sign_release.py' --verbose
 
   monitor-tests:
-    name: ReviewMonitor Tests (Xcode 27.3)
-    if: github.repository_id == '1244545898' && github.repository_owner_id == '350999201'
-    runs-on: xcode-runnerkit-public
+    name: ReviewMonitor Tests (Xcode 27)
+    runs-on: >-
+      ${{ github.repository_id == '1244545898' && github.repository_owner_id == '350999201' &&
+          'xcode-runnerkit-public' || 'xcode-27' }}
     timeout-minutes: 15
     steps:
       - name: Verify Xcode 27.3 in the public VM
+        if: runner.environment == 'self-hosted'
         run: xcodebuild -version | grep -Fx 'Xcode 27.3'
 
       - name: Checkout
@@ -205,9 +209,10 @@ jobs:
             CODE_SIGNING_REQUIRED=NO
 
   published-compatibility:
-    name: Published Compatibility (${{ matrix.label }}, Xcode 27.3)
-    if: github.repository_id == '1244545898' && github.repository_owner_id == '350999201'
-    runs-on: xcode-runnerkit-public
+    name: Published Compatibility (${{ matrix.label }}, Xcode 27)
+    runs-on: >-
+      ${{ github.repository_id == '1244545898' && github.repository_owner_id == '350999201' &&
+          'xcode-runnerkit-public' || 'xcode-27' }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -219,6 +224,7 @@ jobs:
             label: MCP
     steps:
       - name: Verify Xcode 27.3 in the public VM
+        if: runner.environment == 'self-hosted'
         run: xcodebuild -version | grep -Fx 'Xcode 27.3'
 
       - name: Checkout
