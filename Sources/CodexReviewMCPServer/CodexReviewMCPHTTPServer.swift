@@ -1157,6 +1157,15 @@ private final class MCPHTTPReadAhead: ChannelInboundHandler {
         context.fireChannelRead(data)
     }
 
+    func channelReadComplete(context: ChannelHandlerContext) {
+        context.fireChannelReadComplete()
+        // A partial header produces no head yet. Let the decoder finish that
+        // header, subject to its limits, but never read past a buffered head.
+        if outstanding == 0, lastRequest != nil {
+            context.read()
+        }
+    }
+
     func didDeliverRequest(
         _ request: MCPHTTPNetworkResourceOwner.RequestOperation,
         context: ChannelHandlerContext

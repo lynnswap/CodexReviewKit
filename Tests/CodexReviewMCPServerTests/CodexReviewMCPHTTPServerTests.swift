@@ -993,7 +993,7 @@ struct CodexReviewMCPHTTPServerTests {
                         "name": "review_cancel",
                         "arguments": ["jobId": running.jobID],
                     ],
-                ]),
+                ], progressToken: "cancel-progress"),
                 headers: ["x-cOdExReViEw-ReQuEsT-oPeRaTiOn": "client-spoof"]
             )
         }
@@ -1011,7 +1011,10 @@ struct CodexReviewMCPHTTPServerTests {
         #expect(await server.eventLoopGroupShutdownCountForTesting() == 0)
 
         await cleanupRelease.open()
-        #expect(try decodeJSON(from: try await response.value)["id"] as? Int == 41)
+        let messages = try decodeEvents(from: await response.value)
+        #expect(messages.first?.value(for: ["params", "progressToken"]) as? String == "cancel-progress")
+        #expect(messages.last?["id"] as? Int == 41)
+        #expect(messages.last?.value(for: ["result", "structuredContent", "cancelled"]) as? Bool == true)
         try await stop.value
         #expect(await server.eventLoopGroupShutdownCountForTesting() == 1)
     }
@@ -1170,7 +1173,8 @@ struct CodexReviewMCPHTTPServerTests {
         }
     }
 
-    @Test func pipelinedRequestReceivesReplyAfterPendingReviewSnapshot() async throws {
+    @Test(arguments: [false, true])
+    func pipelinedRequestReceivesReplyAfterPendingReviewSnapshot(fragmented: Bool) async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
             backend: TestingCodexReviewStoreBackend(reviewBackend: backend)
@@ -1183,10 +1187,19 @@ struct CodexReviewMCPHTTPServerTests {
             let key = UUID()
             let connection = try await RawHTTPConnection.connect(to: endpoint)
             defer { connection.close() }
-            try await connection.send(
-                rawHTTPRequest(endpoint: endpoint, key: key, body: makeReviewStartBody(id: 1))
-                    + rawHTTPRequest(endpoint: endpoint, key: key, body: makeToolsListBody(id: 2))
+            let first = try rawHTTPRequest(endpoint: endpoint, key: key, body: makeReviewStartBody(id: 1))
+            let second = try rawHTTPRequest(
+                endpoint: endpoint, key: key,
+                headers: fragmented ? [("X-Padding", String(repeating: "x", count: 70 * 1024))] : [],
+                body: makeToolsListBody(id: 2)
             )
+            if fragmented {
+                try await connection.send(first)
+                try await backend.waitForStartReview(timeout: .seconds(2))
+                try await connection.send(second)
+            } else {
+                try await connection.send(first + second)
+            }
             try connection.finishSending()
             let responses = try await connection.readUntilEOF()
             let text = String(decoding: responses, as: UTF8.self)
@@ -1361,10 +1374,7 @@ struct CodexReviewMCPHTTPServerTests {
                 bodyData: requestBody,
                 timeoutInterval: 2
             )
-            let stream = String(decoding: try await responseData, as: UTF8.self)
-            let messages = try stream.split(separator: "\n").filter { $0.hasPrefix("data: ") }.map {
-                try decodeJSON(from: Data($0.dropFirst("data: ".count).utf8))
-            }
+            let messages = try decodeEvents(from: await responseData)
             #expect(messages.first?["method"] as? String == "notifications/progress")
             #expect(messages.first?.value(for: ["params", "progressToken"]) as? String == "review-progress")
             let running = try #require(messages.last)
@@ -2355,6 +2365,12 @@ struct CodexReviewMCPHTTPServerTests {
         #expect(httpResponse.statusCode == expectedStatusCode)
         #expect(httpResponse.value(forHTTPHeaderField: "MCP-Session-Id") == nil)
         return data
+    }
+
+    private func decodeEvents(from data: Data) throws -> [[String: Any]] {
+        try String(decoding: data, as: UTF8.self).split(separator: "\n").filter { $0.hasPrefix("data: ") }.map {
+            try decodeJSON(from: Data($0.dropFirst("data: ".count).utf8))
+        }
     }
 
     private func decodeJSON(from data: Data) throws -> [String: Any] {

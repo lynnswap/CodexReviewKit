@@ -11,8 +11,9 @@ the key. It separates live jobs by registration. Any local caller can
 generate a new key and start its own jobs, so keep the listener on loopback.
 Discovery and help resources are public.
 
-The SDK sends progress events for `review_start` and `review_await` when the
-client provides a progress token and accepts SSE. Each call waits up to
+When the client supplies a progress token and accepts SSE, ReviewMonitor
+sends progress events while starting, waiting for, or cancelling a review.
+The start and await calls wait up to
 540 seconds with progress events or 30 seconds with a plain JSON response.
 This includes time spent in the queue during a Codex update.
 

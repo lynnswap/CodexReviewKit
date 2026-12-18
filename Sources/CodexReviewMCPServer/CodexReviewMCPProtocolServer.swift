@@ -58,8 +58,15 @@ extension CodexReviewMCP {
                     networkResources: networkResources,
                     httpRequest: context.httpRequest
                 ) { endWait in
-                    if streamsProgress, name == .reviewStart || name == .reviewAwait {
-                        try await context.reportProgress(0, message: "Waiting for review results.")
+                    if streamsProgress {
+                        switch name {
+                        case .reviewStart, .reviewAwait:
+                            try await context.reportProgress(0, message: "Waiting for review results.")
+                        case .reviewCancel:
+                            try await context.reportProgress(0, message: "Requesting cancellation.")
+                        case .reviewList, .reviewRead:
+                            break
+                        }
                     }
                     return toolResult(try await adapter.handle(request, endWait: endWait))
                 }
