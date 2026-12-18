@@ -236,10 +236,13 @@ struct ReviewTerminalContractTests {
             sessionID: "session-1",
             cancellation: cancellation
         )
-        let result = try store.readReview(sessionID: "session-1", jobID: running.jobID).job
+        let local = try store.readReview(jobID: running.jobID).job
+        #expect(local.core.lifecycle.status == .cancelled)
+        #expect(local.core.lifecycle.terminal == .interrupted(.requested(cancellation)))
 
-        #expect(result.core.lifecycle.status == .cancelled)
-        #expect(result.core.lifecycle.terminal == .interrupted(.requested(cancellation)))
+        await store.waitForHistoryTerminalCommitIfNeeded(jobID: running.jobID)
+        let result = try store.readReview(sessionID: "session-1", jobID: running.jobID).job
+        #expect(result.core.lifecycle == local.core.lifecycle)
         await store.cancelAndDrainReviewWorkersForTesting()
     }
 
