@@ -152,8 +152,9 @@ jobs:
 
   local-build-tests:
     name: Local Build Tests (Xcode 27)
-    # The release contract tests install their pinned Python dependencies from PyPI.
-    runs-on: xcode-27
+    runs-on: >-
+      ${{ github.repository_id == '1244545898' && github.repository_owner_id == '350999201' &&
+          'xcode-runnerkit-public' || 'xcode-27' }}
     timeout-minutes: 15
     steps:
       - name: Check out repository
@@ -166,6 +167,17 @@ jobs:
           --start-directory scripts/tests
           --pattern 'test_build_review_monitor.py'
           --verbose
+
+  release-contract-tests:
+    name: Release Contract Tests (Xcode 27)
+    # The release contract tests install their pinned Python dependencies from PyPI.
+    runs-on: xcode-27
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Test remote release contracts
         timeout-minutes: 3
