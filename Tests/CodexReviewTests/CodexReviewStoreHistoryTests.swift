@@ -811,7 +811,9 @@ struct CodexReviewStoreHistoryTests {
         await release.open()
         let result = try await review.value
         #expect(result.core.lifecycle.status == .failed)
-        #expect(store.reviewWorkerTasks["job-1"] == nil)
+        try #require(await waitForHistoryTestCondition {
+            store.reviewWorkerTasks["job-1"] == nil
+        })
     }
 
     @Test func terminalFailureKeepsRealResultAndBlocksLaterStarts() async throws {

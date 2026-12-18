@@ -72,7 +72,7 @@ extension CodexReviewStore {
             if Task.isCancelled {
                 await reviewWorkerTasks[jobID]?.value
             }
-        } else if !storeWorkRegistry.accepts(workAdmission) {
+        } else if endWait == nil, !storeWorkRegistry.accepts(workAdmission) {
             await accepted.start.waitUntilFinished()
         }
         return try snapshot(of: job(jobID: jobID, sessionID: sessionID), sessionID: sessionID)

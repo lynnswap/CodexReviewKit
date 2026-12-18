@@ -512,8 +512,6 @@ struct CodexReviewMCPHTTPServerTests {
 
     @Test func slowFirstPOSTKeepsPipelinedSecondMutationOutsideAdmission() async throws {
         let backend = FakeCodexReviewBackend()
-        let startGate = AsyncGate()
-        await backend.holdStartReview(with: startGate)
         let store = CodexReviewStore.makeTestingStore(
             backend: TestingCodexReviewStoreBackend(reviewBackend: backend),
             idGenerator: .init(next: { "job-1" })
@@ -527,6 +525,7 @@ struct CodexReviewMCPHTTPServerTests {
             let first = try makeReviewStartBody(id: 2)
             let second = try makeReviewStartBody(id: 3)
 
+            await server.holdNextResponseEndWriteForTesting()
             try await connection.send(
                 rawHTTPRequest(
                     endpoint: endpoint,
@@ -536,16 +535,20 @@ struct CodexReviewMCPHTTPServerTests {
                 )
                     + rawHTTPRequest(endpoint: endpoint, key: key, body: second)
             )
-            try await backend.waitForStartReview(timeout: .seconds(2))
-
-            let snapshot = try #require(await server.networkResourceSnapshotForTesting())
-            #expect(snapshot.connections.flatMap(\.requests).count == 1)
+            do {
+                try await backend.waitForStartReview(timeout: .seconds(2))
+            } catch {
+                await server.releaseResponseEndWriteForTesting()
+                throw error
+            }
+            let snapshot = await server.networkResourceSnapshotForTesting()
+            await server.releaseResponseEndWriteForTesting()
+            await backend.yield(.completedReview(summary: "Done", text: "review text"))
+            #expect(snapshot?.connections.flatMap(\.requests).count == 1)
             #expect(await backend.recordedCommands().filter {
                 if case .startReview = $0 { true } else { false }
             }.count == 1)
 
-            await startGate.open()
-            await backend.yield(.completedReview(summary: "Done", text: "review text"))
             let head = try await connection.readResponseHead()
             #expect(head.contains(" 200 "))
             let length = try #require(head.components(separatedBy: "\r\n")
@@ -1148,11 +1151,15 @@ struct CodexReviewMCPHTTPServerTests {
             if reset {
                 connection.reset()
             } else {
+                store.storeWorkRegistry.closeReviewAdmission()
                 try connection.finishSending()
             }
-            try #require(await waitUntil(timeout: .seconds(2)) {
+            let replied = await waitUntil(timeout: .seconds(2)) {
                 await server.networkResourceSnapshotForTesting()?.connections.flatMap(\.requests).isEmpty == true
-            })
+            }
+            if !reset { store.storeWorkRegistry.openReviewAdmission() }
+            if !replied { await backend.yield(.completedReview(summary: "Done", text: "No findings.")) }
+            try #require(replied)
             if !reset {
                 #expect(try await connection.readResponseHead().contains(" 200 "))
                 let reply = try decodeJSON(from: await connection.readUntilEOF())
@@ -1341,7 +1348,8 @@ struct CodexReviewMCPHTTPServerTests {
         }
     }
 
-    @Test func streamableHTTPBoundsReviewStartAndContinuesWithReviewAwait() async throws {
+    @Test(arguments: [true, false])
+    func streamableHTTPBoundsReviewStartAndContinuesWithReviewAwait(acceptsSSE: Bool) async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
             backend: TestingCodexReviewStoreBackend(reviewBackend: backend),
@@ -1372,12 +1380,18 @@ struct CodexReviewMCPHTTPServerTests {
                 endpoint: endpoint,
                 key: key,
                 bodyData: requestBody,
+                headers: ["Accept": "application/json, TEXT/EVENT-STREAM;profile=\"a,b;q=0\";q=\(acceptsSSE ? "0.8" : "0")"],
                 timeoutInterval: 2
             )
-            let messages = try decodeEvents(from: await responseData)
-            #expect(messages.first?["method"] as? String == "notifications/progress")
-            #expect(messages.first?.value(for: ["params", "progressToken"]) as? String == "review-progress")
-            let running = try #require(messages.last)
+            let running: [String: Any]
+            if acceptsSSE {
+                let messages = try decodeEvents(from: await responseData)
+                #expect(messages.first?["method"] as? String == "notifications/progress")
+                #expect(messages.first?.value(for: ["params", "progressToken"]) as? String == "review-progress")
+                running = try #require(messages.last)
+            } else {
+                running = try decodeJSON(from: await responseData)
+            }
 
             #expect(running.value(for: ["result", "isError"]) == nil)
             #expect(running.value(for: ["result", "structuredContent", "jobId"]) as? String == "job-1")

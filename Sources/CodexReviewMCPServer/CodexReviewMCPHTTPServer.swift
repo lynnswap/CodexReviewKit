@@ -1505,6 +1505,42 @@ private final class CodexReviewMCPHTTPHandler: ChannelInboundHandler, @unchecked
         context.close(promise: nil)
     }
 
+    // The SDK checks Accept by substring, including media ranges with q=0.
+    // Give both its transport and the tool handler the same usable media types.
+    private func acceptedResponseTypes(_ headers: HTTPHeaders) -> String {
+        func split(_ value: Substring, at delimiter: Character) -> [Substring] {
+            var quoted = false
+            var escaped = false
+            return value.split { character in
+                if escaped {
+                    escaped = false
+                } else if quoted && character == "\\" {
+                    escaped = true
+                } else if character == "\"" {
+                    quoted.toggle()
+                } else if !quoted && character == delimiter {
+                    return true
+                }
+                return false
+            }
+        }
+        let ranges = headers[HTTPHeaderName.accept].flatMap { split($0[...], at: ",") }
+        return ranges.compactMap { range -> String? in
+            let parts = split(range, at: ";").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            guard let type = parts.first, type == "application/json" || type == "text/event-stream" else {
+                return nil
+            }
+            for parameter in parts.dropFirst() {
+                let pair = parameter.split(separator: "=", maxSplits: 1)
+                if pair.count == 2, pair[0].trimmingCharacters(in: .whitespaces) == "q",
+                   Double(pair[1].trimmingCharacters(in: .whitespaces)) == 0 {
+                    return nil
+                }
+            }
+            return type
+        }.joined(separator: ", ")
+    }
+
     private func handleRequest(
         head: HTTPRequestHead,
         body: Data?,
@@ -1513,6 +1549,7 @@ private final class CodexReviewMCPHTTPHandler: ChannelInboundHandler, @unchecked
     ) async {
         let path = String(head.uri.split(separator: "?").first ?? Substring(head.uri))
         var headers = head.headers
+        headers.replaceOrAdd(name: HTTPHeaderName.accept, value: acceptedResponseTypes(head.headers))
         headers.replaceOrAdd(
             name: MCPHTTPNetworkResourceOwner.operationTokenHeaderName,
             value: operation.token.headerValue
