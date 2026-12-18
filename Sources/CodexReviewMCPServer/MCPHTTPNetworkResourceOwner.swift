@@ -213,9 +213,13 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
         private var startWasRequested = false
         private var startWaiter: CheckedContinuation<Bool, Never>?
         private var domainWork: [UUID: DomainWorkState] = [:]
-        private let inputClosure = AsyncStream<Void>.makeStream()
+        private let earlyReply = AsyncStream<Void>.makeStream()
 
-        var inputClosed: AsyncStream<Void> { inputClosure.stream }
+        var endWait: AsyncStream<Void> { earlyReply.stream }
+
+        func requestSnapshot() {
+            earlyReply.continuation.finish()
+        }
 
         fileprivate init(admissionOrdinal: UInt64, connection: Connection) {
             let id = UUID()
@@ -233,7 +237,7 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
 
         fileprivate func beginDraining(_ cause: TerminalCause) {
             if cause == .peerClosed {
-                inputClosure.continuation.finish()
+                requestSnapshot()
             }
             beginDestructiveClose(cause, preservingFiniteResponse: true)
         }

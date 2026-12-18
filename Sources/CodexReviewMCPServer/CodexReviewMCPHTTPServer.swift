@@ -375,7 +375,7 @@ package actor CodexReviewMCPHTTPServer {
                 return channel.pipeline.configureHTTPServerPipeline().flatMapThrowing {
                     let pipeline = channel.pipeline.syncOperations
                     let pipelining = try pipeline.handler(type: HTTPServerPipelineHandler.self)
-                    let input = MCPHTTPInputBuffer()
+                    let input = MCPHTTPReadAhead()
                     try pipeline.addHandler(input, position: .before(pipelining))
                     try pipeline.addHandler(CodexReviewMCPHTTPHandler(
                         server: self,
@@ -1143,20 +1143,30 @@ private final class MCPHTTPResponseBackpressureProbe: @unchecked Sendable {
 
 // SwiftNIO may decode several requests from one read. Count them before the
 // pipelining handler buffers any that are waiting for a previous response.
-private final class MCPHTTPInputBuffer: ChannelInboundHandler {
+private final class MCPHTTPReadAhead: ChannelInboundHandler {
     typealias InboundIn = HTTPServerRequestPart
     private var outstanding = 0
+    private weak var lastRequest: MCPHTTPNetworkResourceOwner.RequestOperation?
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         if case .head = unwrapInboundIn(data) {
+            // SwiftNIO queues the next request and any following FIN until we reply.
+            lastRequest?.requestSnapshot()
             outstanding += 1
         }
         context.fireChannelRead(data)
     }
 
-    func didDeliverRequest(context: ChannelHandlerContext) throws {
+    func didDeliverRequest(
+        _ request: MCPHTTPNetworkResourceOwner.RequestOperation,
+        context: ChannelHandlerContext
+    ) throws {
         outstanding -= 1
-        guard outstanding == 0 else { return }
+        guard outstanding == 0 else {
+            request.requestSnapshot()
+            return
+        }
+        lastRequest = request
         // Read past the pipelining pause once to observe a disconnect during a long wait.
         let pipeline = try context.pipeline.syncOperations.context(handlerType: HTTPServerPipelineHandler.self)
         pipeline.read()
@@ -1293,7 +1303,7 @@ private final class CodexReviewMCPHTTPHandler: ChannelInboundHandler, @unchecked
 
     private let server: CodexReviewMCPHTTPServer
     private let connection: MCPHTTPNetworkResourceOwner.Connection
-    private let input: MCPHTTPInputBuffer
+    private let input: MCPHTTPReadAhead
     private let maximumRequestBodyBytes: Int
     private let responseBackpressureProbe: MCPHTTPResponseBackpressureProbe
     private var requestState: RequestState?
@@ -1301,7 +1311,7 @@ private final class CodexReviewMCPHTTPHandler: ChannelInboundHandler, @unchecked
     init(
         server: CodexReviewMCPHTTPServer,
         connection: MCPHTTPNetworkResourceOwner.Connection,
-        input: MCPHTTPInputBuffer,
+        input: MCPHTTPReadAhead,
         maximumRequestBodyBytes: Int,
         responseBackpressureProbe: MCPHTTPResponseBackpressureProbe
     ) {
@@ -1332,7 +1342,7 @@ private final class CodexReviewMCPHTTPHandler: ChannelInboundHandler, @unchecked
             }
             request.bodyReceipt.finish()
             do {
-                try input.didDeliverRequest(context: context)
+                try input.didDeliverRequest(request.operation, context: context)
             } catch {
                 errorCaught(context: context, error: error)
             }

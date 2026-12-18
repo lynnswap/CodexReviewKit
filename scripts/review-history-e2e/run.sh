@@ -279,7 +279,8 @@ mcp_post() {
   name="$(/usr/bin/jq -r '.params.name // empty' "$request_path")"
   /usr/bin/jq '.params._meta = {
     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-    "io.modelcontextprotocol/clientCapabilities": {}
+    "io.modelcontextprotocol/clientCapabilities": {},
+    progressToken: .id
   }' "$request_path" >"$response_prefix.request.json"
   local header_path="$response_prefix.headers"
   local body_path="$response_prefix.body"

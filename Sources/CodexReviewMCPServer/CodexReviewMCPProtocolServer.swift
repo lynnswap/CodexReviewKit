@@ -43,20 +43,25 @@ extension CodexReviewMCP {
             )
             await server.addTool(tool) { [weak networkResources] arguments, context in
                 guard let networkResources else { throw CancellationError() }
+                // The SDK starts SSE only after a notification. Return a snapshot before
+                // the default URLSession idle timeout when the reply will be plain JSON.
+                let streamsProgress = context.meta?.progressToken != nil
+                    && context.httpRequest?.value(forHeader: HTTPHeaderName.accept)?.contains("text/event-stream") == true
                 let request = try toolRequest(
                     tool: name,
                     arguments: arguments,
                     sessionID: ownerID(for: context.httpRequest),
-                    boundedReviewWaitDuration: boundedReviewWaitDuration
+                    boundedReviewWaitDuration: streamsProgress
+                        ? boundedReviewWaitDuration : min(boundedReviewWaitDuration, .seconds(30))
                 )
                 return try await performMCPDomainWork(
                     networkResources: networkResources,
                     httpRequest: context.httpRequest
-                ) { inputClosed in
-                    if name == .reviewStart || name == .reviewAwait {
+                ) { endWait in
+                    if streamsProgress, name == .reviewStart || name == .reviewAwait {
                         try await context.reportProgress(0, message: "Waiting for review results.")
                     }
-                    return toolResult(try await adapter.handle(request, endWait: inputClosed))
+                    return toolResult(try await adapter.handle(request, endWait: endWait))
                 }
             }
         }
@@ -83,8 +88,8 @@ package func performMCPDomainWork<Success: Sendable>(
           let requestOperation = networkResources.resolve(token) else {
         return try unavailableMCPDomainWork(networkResources)
     }
-    let inputClosed = requestOperation.inputClosed
-    guard let task = requestOperation.startDomainWork({ try await operation(inputClosed) }) else {
+    let endWait = requestOperation.endWait
+    guard let task = requestOperation.startDomainWork({ try await operation(endWait) }) else {
         throw CancellationError()
     }
     return try await withTaskCancellationHandler {

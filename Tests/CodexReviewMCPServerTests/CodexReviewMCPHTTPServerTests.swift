@@ -1170,6 +1170,38 @@ struct CodexReviewMCPHTTPServerTests {
         }
     }
 
+    @Test func pipelinedRequestReceivesReplyAfterPendingReviewSnapshot() async throws {
+        let backend = FakeCodexReviewBackend()
+        let store = CodexReviewStore.makeTestingStore(
+            backend: TestingCodexReviewStoreBackend(reviewBackend: backend)
+        )
+        let configuration = CodexReviewMCPHTTPServer.Configuration(
+            host: "127.0.0.1", port: 0, boundedReviewWaitDuration: .seconds(10)
+        )
+        try await withHTTPServer(store: store, configuration: configuration) { server in
+            let endpoint = await server.url
+            let key = UUID()
+            let connection = try await RawHTTPConnection.connect(to: endpoint)
+            defer { connection.close() }
+            try await connection.send(
+                rawHTTPRequest(endpoint: endpoint, key: key, body: makeReviewStartBody(id: 1))
+                    + rawHTTPRequest(endpoint: endpoint, key: key, body: makeToolsListBody(id: 2))
+            )
+            try connection.finishSending()
+            let responses = try await connection.readUntilEOF()
+            let text = String(decoding: responses, as: UTF8.self)
+            let parts = text.components(separatedBy: "HTTP/1.1 200 OK").dropFirst()
+            let results = try parts.map { part in
+                let payload = try #require(part.components(separatedBy: "\r\n\r\n").last)
+                return try decodeJSON(from: Data(payload.utf8))
+            }
+            #expect(results.compactMap { $0["id"] as? Int } == [1, 2])
+            #expect(results.first?.value(for: ["result", "structuredContent", "jobId"]) != nil)
+            #expect(results.last?.value(for: ["result", "tools"]) != nil)
+            await backend.yield(.completedReview(summary: "Done", text: "No findings."))
+        }
+    }
+
     @Test func heldResponseEndWriteDoesNotBlockAnotherConnection() async throws {
         let server = makeHTTPServer()
         try await server.start()

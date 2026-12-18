@@ -12,10 +12,14 @@ generate a new key and start its own jobs, so keep the listener on loopback.
 Discovery and help resources are public.
 
 The SDK sends progress events for `review_start` and `review_await` when the
-client provides a progress token and accepts SSE. Closing the request ends
-the wait. Clients that close only the sending side receive the current job
-snapshot. To stop an accepted review, call `review_cancel`. After ReviewMonitor
-relaunches, previously recorded jobs are available only in the app.
+client provides a progress token and accepts SSE. Each call waits up to
+540 seconds with progress events or 30 seconds with a plain JSON response.
+This includes time spent in the queue during a Codex update.
+
+Closing the sending side or pipelining another request on the same connection
+returns the current snapshot early. The review continues. To stop it, call `review_cancel`.
+After ReviewMonitor relaunches, previously recorded jobs are available only
+in the app.
 
 ## Tools
 
@@ -28,15 +32,13 @@ Pass `cwd` and one of these `target` objects.
 - `{"type":"commit","sha":"abc1234","title":"Optional title"}`
 - `{"type":"custom","instructions":"Free-form review instructions"}`
 
-The call waits up to 540 seconds, including time spent in the queue during a
-Codex update. If `lifecycle.status` is still `queued` or `running`, pass the
+If `lifecycle.status` is still `queued` or `running`, pass the
 returned `jobId` to `review_await`.
 
 ### `review_await`
 
-Pass `jobId` to wait up to another 540 seconds. Repeat until the job
-ends. Both tools return the same [response fields](#response-fields). Use
-`review_read` for logs.
+Pass `jobId` to continue waiting. Repeat until the job ends. Both tools
+return the same [response fields](#response-fields). Use `review_read` for logs.
 
 ### `review_read`
 
