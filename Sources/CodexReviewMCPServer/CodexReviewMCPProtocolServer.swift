@@ -250,7 +250,8 @@ private func toolRequest(
                 cwd: cwd,
                 statuses: try statuses(from: arguments["statuses"])
             ),
-            reason: .mcpClient(message: arguments["reason"]?.stringValue ?? "Cancellation requested.")
+            reason: .mcpClient(message: arguments["reason"]?.stringValue ?? "Cancellation requested."),
+            waitTimeout: boundedReviewWaitDuration
         )
     }
 }
@@ -516,10 +517,7 @@ private extension CodexReviewAPI.Job.Snapshot {
     func structuredContentForStartOrAwait() -> Value {
         var object = fields
         if !core.isTerminal {
-            object["nextAction"] = .object([
-                "tool": .string(CodexReviewMCP.Tool.reviewAwait.rawValue),
-                "jobId": .string(jobID),
-            ])
+            object["nextAction"] = awaitAction(jobID: jobID)
         }
         return .object(object)
     }
@@ -609,9 +607,18 @@ private extension CodexReviewAPI.List.Result {
     }
 }
 
+private func awaitAction(jobID: String) -> Value {
+    .object([
+        "tool": .string(CodexReviewMCP.Tool.reviewAwait.rawValue),
+        "jobId": .string(jobID),
+    ])
+}
+
 private extension CodexReviewAPI.Cancel.Outcome {
     func textContent() -> String {
-        if cancelled {
+        if !core.isTerminal {
+            "Cancellation pending. Call `review_await` with jobId \(jobID) to check the outcome."
+        } else if cancelled {
             core.lifecycle.cancellation?.message ?? "Review cancelled."
         } else {
             "Review was already finished."
@@ -621,6 +628,9 @@ private extension CodexReviewAPI.Cancel.Outcome {
     func structuredContent() -> Value {
         var fields = core.fields(jobID: jobID, elapsedSeconds: nil, cancellable: false)
         fields["cancelled"] = .bool(cancelled)
+        if !core.isTerminal {
+            fields["nextAction"] = awaitAction(jobID: jobID)
+        }
         return .object(fields)
     }
 }

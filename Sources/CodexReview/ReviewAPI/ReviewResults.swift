@@ -166,7 +166,7 @@ extension CodexReviewAPI.Job.SelectionError: LocalizedError {
             return """
             Review job selector matched multiple jobs:
             \(candidates)
-            Specify jobID or narrow cwd/statuses.
+            Specify jobId or narrow cwd/statuses.
             """
         }
     }

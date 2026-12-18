@@ -134,7 +134,8 @@ struct CodexReviewMCPServerTests {
             try await server.handle(.reviewCancel(
                 sessionID: "session-1",
                 selector: .init(jobID: restored.id),
-                reason: .mcpClient(message: "Stop")
+                reason: .mcpClient(message: "Stop"),
+                waitTimeout: .zero
             ))
         }
     }

@@ -26,7 +26,9 @@ package enum CodexReviewMCP {
             sessionID: String, jobID: String, logFilter: CodexReviewAPI.Log.Filter, logPage: CodexReviewAPI.Log.PageRequest
         )
         case reviewList(sessionID: String, cwd: String?, statuses: [ReviewJobState]?, limit: Int?)
-        case reviewCancel(sessionID: String, selector: CodexReviewAPI.Job.Selector, reason: ReviewCancellation)
+        case reviewCancel(
+            sessionID: String, selector: CodexReviewAPI.Job.Selector, reason: ReviewCancellation, waitTimeout: Duration
+        )
     }
 
     package enum Response: Equatable, Sendable {
@@ -75,14 +77,17 @@ package final class CodexReviewMCPServer {
                 statuses: statuses,
                 limit: limit
             ))
-        case .reviewCancel(let sessionID, let selector, let reason):
+        case .reviewCancel(let sessionID, let selector, let reason, let waitTimeout):
             let job = try store.resolveJob(
                 sessionID: sessionID,
                 selector: selector.defaultingToActiveStatusesForCancellation()
             )
             return .reviewCancel(try await store.cancelReview(
                 jobID: job.id,
-                cancellation: reason
+                sessionID: sessionID,
+                cancellation: reason,
+                waitTimeout: waitTimeout,
+                endWait: endWait
             ))
         }
     }

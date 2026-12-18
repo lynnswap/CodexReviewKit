@@ -1907,6 +1907,47 @@ struct CodexReviewMCPHTTPServerTests {
         }
     }
 
+    @Test func plainJSONCancelReturnsWhileTheBackendIsStillInterrupting() async throws {
+        let backend = FakeCodexReviewBackend()
+        let store = CodexReviewStore.makeTestingStore(
+            backend: TestingCodexReviewStoreBackend(reviewBackend: backend)
+        )
+        let configuration = CodexReviewMCPHTTPServer.Configuration(port: 0, boundedReviewWaitDuration: .milliseconds(50))
+        try await withHTTPServer(store: store, configuration: configuration) { server in
+            let key = UUID()
+            let owner = CodexReviewMCP.ownerID(for: key)
+            let job = try await store.startReview(
+                sessionID: owner,
+                request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
+                waitTimeout: .zero
+            )
+            await backend.waitForStartReview()
+            let request = try makeJSONBody([
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": ["name": "review_cancel", "arguments": ["jobId": job.jobID]],
+            ])
+            let response: [String: Any]
+            do {
+                response = try decodeJSON(from: await postJSONRPCData(
+                    endpoint: server.url, key: key, bodyData: request, timeoutInterval: 2
+                ))
+                try await backend.waitForInterruptReview(timeout: .seconds(2))
+            } catch {
+                await backend.yield(.cancelled("Stop"))
+                throw error
+            }
+            await backend.yield(.cancelled("Stop"))
+            let result = try #require(response.value(for: ["result", "structuredContent"]) as? [String: Any])
+            #expect(result["jobId"] as? String == job.jobID)
+            #expect(result["cancelled"] as? Bool == false)
+            #expect(result.value(for: ["lifecycle", "terminal"]) is NSNull)
+            #expect(result.value(for: ["lifecycle", "cancellation", "source"]) as? String == "mcpClient")
+            #expect(result.value(for: ["nextAction", "tool"]) as? String == "review_await")
+            let terminal = try await store.awaitReview(sessionID: owner, jobID: job.jobID, timeout: .seconds(2))
+            #expect(terminal.core.lifecycle.status == .cancelled)
+        }
+    }
+
     @Test func streamableHTTPCancelDefaultsToActiveJobsForClient() async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(

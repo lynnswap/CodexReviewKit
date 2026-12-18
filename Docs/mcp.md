@@ -13,7 +13,7 @@ Discovery and help resources are public.
 
 When the client supplies a progress token and accepts SSE, ReviewMonitor
 sends progress events while starting, waiting for, or cancelling a review.
-The start and await calls wait up to
+The start, await, and cancel calls wait up to
 540 seconds with progress events or 30 seconds with a plain JSON response.
 This includes time spent in the queue during a Codex update.
 
@@ -77,6 +77,9 @@ Each entry in `items` contains `jobId`, `cwd`, `targetSummary`, `run`,
 
 Pass `jobId` to cancel one job. You can also select a job by `cwd` and
 `statuses`. If several jobs match, use the ID of the one you want to cancel.
+If `lifecycle.terminal` is still `null`, cancellation is pending. The server
+continues the interruption after responding. Pass `jobId` to `review_await`
+to find out how the job ended.
 
 ## Response fields
 

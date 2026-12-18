@@ -892,48 +892,81 @@ extension CodexReviewStore {
         throw CodexReviewAPI.Job.SelectionError.ambiguous(matches.map(snapshot(of:)))
     }
 
-    package func cancelReview(
-        jobID: String,
-        sessionID: String,
-        cancellation: ReviewCancellation = .system()
-    ) async throws -> CodexReviewAPI.Cancel.Outcome {
-        try await performThrowingRegisteredStoreWork(
-            kind: .reviewMutation("cancel")
-        ) { @MainActor store, workAdmission in
-            guard let job = store.job(id: jobID), job.belongs(toLiveSession: sessionID) else {
-                throw CodexReviewAPI.Error.jobNotFound("Job \(jobID) was not found.")
-            }
-            return try await store.performCancelReview(
-                jobID: jobID,
-                cancellation: cancellation,
-                workAdmission: workAdmission
-            )
-        }
-    }
-
     @discardableResult
     package func cancelReview(
         jobID: String,
-        cancellation: ReviewCancellation = .system()
+        sessionID: String? = nil,
+        cancellation: ReviewCancellation = .system(),
+        waitTimeout: Duration? = nil,
+        endWait: AsyncStream<Void>? = nil
     ) async throws -> CodexReviewAPI.Cancel.Outcome {
-        try await performThrowingRegisteredStoreWork(
-            kind: .reviewMutation("cancel")
-        ) { @MainActor store, workAdmission in
-            try await store.performCancelReview(
-                jobID: jobID,
-                cancellation: cancellation,
-                workAdmission: workAdmission
-            )
+        guard let waitTimeout else {
+            return try await performThrowingRegisteredStoreWork(
+                kind: .reviewMutation("cancel")
+            ) { @MainActor store, admission in
+                try await store.performCancelReview(
+                    jobID: jobID, sessionID: sessionID, cancellation: cancellation, workAdmission: admission
+                )
+            }
         }
+        let job = try job(jobID: jobID, sessionID: sessionID)
+        let wasTerminal = job.isTerminal
+        try Task.checkCancellation()
+        guard let admission = storeWorkRegistry.register(.reviewMutation("cancel")) else {
+            throw CodexReviewAPI.Error.io("Review Store work admission is closed.")
+        }
+
+        // The Store owns the interrupt once admitted. Ending the HTTP wait must
+        // leave it registered until the backend and the review worker finish.
+        let (results, reply) = AsyncThrowingStream<CodexReviewAPI.Cancel.Outcome, any Error>.makeStream()
+        let interrupt = Task { @MainActor in
+            defer { storeWorkRegistry.finish(admission) }
+            do {
+                guard storeWorkRegistry.accepts(admission) else { throw CancellationError() }
+                let result = try await performCancelReview(
+                    jobID: jobID, sessionID: sessionID, cancellation: cancellation, workAdmission: admission
+                )
+                reply.yield(result)
+                reply.finish()
+            } catch {
+                reply.finish(throwing: error)
+                throw error
+            }
+        }
+        storeWorkRegistry.install(interrupt, for: admission)
+
+        let timeout = Task {
+            try await Task.sleep(for: waitTimeout)
+            reply.finish()
+        }
+        let earlyReturn = endWait.map { signal in
+            Task {
+                var iterator = signal.makeAsyncIterator()
+                _ = await iterator.next()
+                reply.finish()
+            }
+        }
+        defer {
+            timeout.cancel()
+            earlyReturn?.cancel()
+        }
+        var iterator = results.makeAsyncIterator()
+        if let outcome = try await iterator.next() { return outcome }
+        try Task.checkCancellation()
+        if job.isTerminal {
+            await waitForHistoryTerminalCommitIfNeeded(jobID: jobID)
+        }
+        return .init(jobID: jobID, cancelled: !wasTerminal && job.core.lifecycle.status == .cancelled, core: job.core)
     }
 
     func performCancelReview(
         jobID: String,
+        sessionID: String? = nil,
         cancellation: ReviewCancellation,
         rejectionDisposition: ReviewCancellationRequestReceipt.RejectionDisposition = .reportFailure,
         workAdmission: ReviewStoreWorkRegistry.Admission? = nil
     ) async throws -> CodexReviewAPI.Cancel.Outcome {
-        let job = try job(jobID: jobID)
+        let job = try job(jobID: jobID, sessionID: sessionID)
         if job.isTerminal {
             await waitForHistoryTerminalCommitIfNeeded(jobID: job.id)
             return .init(jobID: job.id, cancelled: false, core: job.core)
