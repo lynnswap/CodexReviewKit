@@ -6,9 +6,6 @@
         "cwd": {
           "type": "string"
         },
-        "sessionID": {
-          "type": "string"
-        },
         "target": {
           "properties": {
             "branch": {
@@ -44,29 +41,14 @@
   {
     "description": "Wait for a running Codex review job.",
     "inputSchema": {
-      "anyOf": [
-        {
-          "required": [
-            "jobId"
-          ]
-        },
-        {
-          "required": [
-            "jobID"
-          ]
-        }
-      ],
       "properties": {
-        "jobID": {
-          "type": "string"
-        },
         "jobId": {
-          "type": "string"
-        },
-        "sessionID": {
           "type": "string"
         }
       },
+      "required": [
+        "jobId"
+      ],
       "type": "object"
     },
     "name": "review_await"
@@ -75,9 +57,6 @@
     "description": "Read a Codex review job.",
     "inputSchema": {
       "properties": {
-        "jobID": {
-          "type": "string"
-        },
         "jobId": {
           "type": "string"
         },
@@ -96,11 +75,11 @@
         "logOffset": {
           "minimum": 0,
           "type": "integer"
-        },
-        "sessionID": {
-          "type": "string"
         }
       },
+      "required": [
+        "jobId"
+      ],
       "type": "object"
     },
     "name": "review_read"
@@ -115,9 +94,6 @@
         "limit": {
           "type": "integer"
         },
-        "sessionID": {
-          "type": "string"
-        },
         "statuses": {
           "type": "array"
         }
@@ -129,20 +105,15 @@
   {
     "description": "Cancel a Codex review job.",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
         "cwd": {
-          "type": "string"
-        },
-        "jobID": {
           "type": "string"
         },
         "jobId": {
           "type": "string"
         },
         "reason": {
-          "type": "string"
-        },
-        "sessionID": {
           "type": "string"
         },
         "statuses": {

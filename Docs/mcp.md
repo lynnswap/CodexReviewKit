@@ -1,9 +1,21 @@
 # MCP reference
 
-ReviewMonitor hosts a Streamable HTTP MCP server at `http://localhost:9417/mcp`.
-Send the `MCP-Session-Id` returned by `initialize` with subsequent requests.
-Each session can run several reviews and access only its own jobs. Send
-`DELETE` to close the session.
+ReviewMonitor supports [MCP 2026-07-28 over Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+at `http://localhost:9417/mcp`. Send requests with `POST`. Use `server/discover`
+to check capabilities or call a method directly. Clients that require
+`initialize` must switch to the new protocol.
+
+Follow the [client setup](../README.md#quick-start) to generate a review key.
+Send `Authorization: Bearer <UUID>` on each tool call. The client chooses
+the key. It separates live jobs by registration. Any local caller can
+generate a new key and start its own jobs, so keep the listener on loopback.
+Discovery and help resources are public.
+
+The SDK sends progress events for `review_start` and `review_await` when the
+client provides a progress token and accepts SSE. Closing the request ends
+the wait. Clients that close only the sending side receive the current job
+snapshot. To stop an accepted review, call `review_cancel`. After ReviewMonitor
+relaunches, previously recorded jobs are available only in the app.
 
 ## Tools
 
@@ -22,13 +34,13 @@ returned `jobId` to `review_await`.
 
 ### `review_await`
 
-Pass `jobId` or `jobID` to wait up to another 540 seconds. Repeat until the job
+Pass `jobId` to wait up to another 540 seconds. Repeat until the job
 ends. Both tools return the same [response fields](#response-fields). Use
 `review_read` for logs.
 
 ### `review_read`
 
-Pass `jobId` or `jobID` to read a snapshot and one page of logs.
+Pass `jobId` to read a snapshot and one page of logs.
 
 | Optional argument | Meaning |
 | --- | --- |
@@ -47,7 +59,7 @@ to see cleanup failures.
 
 ### `review_list`
 
-List jobs in the current session.
+List live jobs started with the same review key, including completed jobs.
 
 | Optional argument | Meaning |
 | --- | --- |

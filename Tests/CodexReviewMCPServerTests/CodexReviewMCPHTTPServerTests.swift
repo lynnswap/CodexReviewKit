@@ -10,7 +10,7 @@ import CodexReviewTesting
 @Suite("MCP Streamable HTTP server")
 @MainActor
 struct CodexReviewMCPHTTPServerTests {
-    @Test func sameMCPSessionWaitsThroughDeferredUpdateAndCompletesTwoQueuedCalls() async throws {
+    @Test func sameClientWaitsThroughDeferredUpdateAndCompletesTwoQueuedCalls() async throws {
         let reviews = FakeCodexReviewBackend()
         let runs = (0..<3).map { CodexReviewBackendModel.Review.Run(
             threadID: "thread-\($0)", turnID: "turn-\($0)", reviewThreadID: "review-\($0)"
@@ -22,9 +22,9 @@ struct CodexReviewMCPHTTPServerTests {
         await store.start()
         try await withHTTPServer(store: store) { server in
             let endpoint = await server.url
-            let session = try await initializeSession(endpoint: endpoint)
+            let key = UUID()
             let first = Task { try await postJSONRPCData(
-                endpoint: endpoint, sessionID: session, bodyData: makeReviewStartBody(id: 2)
+                endpoint: endpoint, key: key, bodyData: makeReviewStartBody(id: 2)
             ) }
             try await reviews.waitForStartReview(timeout: .seconds(2))
             var installs = 0
@@ -39,16 +39,16 @@ struct CodexReviewMCPHTTPServerTests {
             var queuedResponses = 0
             let second = Task {
                 defer { queuedResponses += 1 }
-                return try await postJSONRPCData(endpoint: endpoint, sessionID: session, bodyData: makeReviewStartBody(id: 3))
+                return try await postJSONRPCData(endpoint: endpoint, key: key, bodyData: makeReviewStartBody(id: 3))
             }
             let third = Task {
                 defer { queuedResponses += 1 }
-                return try await postJSONRPCData(endpoint: endpoint, sessionID: session, bodyData: makeReviewStartBody(id: 4))
+                return try await postJSONRPCData(endpoint: endpoint, key: key, bodyData: makeReviewStartBody(id: 4))
             }
             try #require(await waitUntil(timeout: .seconds(2)) { store.jobs.filter { $0.core.lifecycle.status == .queued }.count == 2 })
             let queuedIDs = Set(store.jobs.filter { $0.core.lifecycle.status == .queued }.map(\.id))
             await reviews.yield(.completedReview(summary: "Done", text: "No findings."), for: runs[0])
-            let firstResult = try decodeSSEJSON(from: try await first.value)
+            let firstResult = try decodeJSON(from: try await first.value)
             #expect(firstResult.value(for: ["result", "structuredContent", "lifecycle", "status"]) as? String == "succeeded")
             await entered.wait()
             #expect(queuedResponses == 0)
@@ -60,7 +60,7 @@ struct CodexReviewMCPHTTPServerTests {
             })
             await reviews.yield(.completedReview(summary: "Done", text: "No findings."), for: runs[1])
             await reviews.yield(.completedReview(summary: "Done", text: "No findings."), for: runs[2])
-            let results = try [decodeSSEJSON(from: await second.value), decodeSSEJSON(from: await third.value)]
+            let results = try [decodeJSON(from: await second.value), decodeJSON(from: await third.value)]
             #expect(Set(results.compactMap { $0.value(for: ["result", "structuredContent", "jobId"]) as? String }) == queuedIDs)
             #expect(results.allSatisfy { $0.value(for: ["result", "structuredContent", "lifecycle", "status"]) as? String == "succeeded" })
             #expect(installs == 1)
@@ -79,40 +79,40 @@ struct CodexReviewMCPHTTPServerTests {
         store.suspendReviewStarts()
         try await withHTTPServer(store: store) { server in
             let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
+            let key = UUID()
             let body = try makeReviewStartBody(id: 2)
             var returned = false
             let request = Task {
                 defer { returned = true }
-                return try await postJSONRPCData(endpoint: endpoint, sessionID: sessionID, bodyData: body)
+                return try await postJSONRPCData(endpoint: endpoint, key: key, bodyData: body)
             }
             defer { request.cancel() }
             try #require(await waitUntil(timeout: .seconds(2)) {
                 store.job(id: "queued-job")?.core.lifecycle.status == .queued
             })
             #expect(returned == false)
-            #expect(store.activeJobIDs(for: sessionID) == ["queued-job"])
+            #expect(store.activeJobIDs(for: CodexReviewMCP.ownerID(for: key)) == ["queued-job"])
             #expect(await backend.recordedCommands().contains { if case .startReview = $0 { true } else { false } } == false)
             store.resumeReviewStarts()
             try await backend.waitForStartReview(timeout: .seconds(2))
             await backend.yield(.completedReview(summary: "Done", text: "No findings."))
-            let result = try decodeSSEJSON(from: try await request.value)
+            let result = try decodeJSON(from: try await request.value)
             #expect(result.value(for: ["result", "structuredContent", "jobId"]) as? String == "queued-job")
             #expect(result.value(for: ["result", "structuredContent", "lifecycle", "status"]) as? String == "succeeded")
         }
     }
 
-    @Test func streamableHTTPInitializesAndListsTools() async throws {
+    @Test func streamableHTTPListsToolsWithoutDiscovery() async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
             backend: TestingCodexReviewStoreBackend(reviewBackend: backend)
         )
 
         try await withHTTPServer(store: store) { server in
-            let sessionID = try await initializeSession(endpoint: await server.url)
+            let key = UUID()
             let response = try await postJSONRPC(
                 endpoint: await server.url,
-                sessionID: sessionID,
+                key: key,
                 body: [
                     "jsonrpc": "2.0",
                     "id": 2,
@@ -140,86 +140,76 @@ struct CodexReviewMCPHTTPServerTests {
             let awaitSchema = try #require(reviewAwait["inputSchema"] as? [String: Any])
             let awaitProperties = try #require(awaitSchema["properties"] as? [String: Any])
             #expect(awaitProperties["jobId"] != nil)
-            #expect(awaitProperties["logOffset"] == nil)
-            let awaitAnyOf = try #require(awaitSchema["anyOf"] as? [[String: Any]])
-            let requiredAliases = awaitAnyOf.compactMap { $0["required"] as? [String] }
-            #expect(requiredAliases.contains(["jobId"]))
-            #expect(requiredAliases.contains(["jobID"]))
+            #expect(awaitSchema["required"] as? [String] == ["jobId"])
+            #expect(readSchema["required"] as? [String] == ["jobId"])
         }
     }
 
-    @Test func initializeResponseDisconnectPreservesSession() async throws {
-        try await withHTTPServer(store: CodexReviewStore.makeTestingStore(
+    @Test func discoveryNeedsNoSessionAndAdvertisesOnlyStatelessMCP() async throws {
+        let server = makeHTTPServer()
+        try await server.start()
+        let endpoint = await server.url
+        let response = try await postJSONRPC(endpoint: endpoint, key: nil, body: [
+            "jsonrpc": "2.0", "id": 1, "method": "server/discover",
+        ])
+        #expect(response.value(for: ["result", "supportedVersions"]) as? [String] == ["2026-07-28"])
+        #expect(response.value(for: ["result", "resultType"]) as? String == "complete")
+        #expect(response.value(for: ["result", "capabilities", "tools"]) != nil)
+        #expect(response.value(for: ["result", "capabilities", "resources"]) != nil)
+
+        let oldRequest = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "id": 2, "method": "initialize",
+            "params": [
+                "protocolVersion": "2025-11-25", "capabilities": [:] as [String: Any],
+                "clientInfo": ["name": "test", "version": "1"],
+            ],
+        ])
+        let unsupported = try decodeJSON(from: await postJSONRPCData(
+            endpoint: endpoint, key: nil, bodyData: oldRequest,
+            headers: ["MCP-Protocol-Version": "2025-11-25"], expectedStatusCode: 400
+        ))
+        #expect(unsupported.value(for: ["error", "code"]) as? Int == -32022)
+        for method in ["GET", "DELETE"] {
+            var request = URLRequest(url: endpoint)
+            request.httpMethod = method
+            request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+            let (_, response) = try await URLSession.shared.data(for: request)
+            let http = try #require(response as? HTTPURLResponse)
+            #expect(http.statusCode == 405)
+            #expect(http.value(forHTTPHeaderField: "Allow") == "POST")
+        }
+        try await server.stop()
+    }
+
+    @Test func mismatchedToolHeaderAndMissingKeyCannotStartReviews() async throws {
+        let store = CodexReviewStore.makeTestingStore(
             backend: TestingCodexReviewStoreBackend(reviewBackend: FakeCodexReviewBackend())
-        )) { server in
+        )
+        try await withHTTPServer(store: store) { server in
             let endpoint = await server.url
-            await server.holdNextResponseEndWriteForTesting()
-            await server.holdNextSessionRequestRetirementForTesting()
-            let connection = try await RawHTTPConnection.connect(to: endpoint)
-            defer { connection.close() }
-            do {
-                try await connection.send(rawHTTPRequest(
-                    endpoint: endpoint,
-                    sessionID: nil,
-                    body: makeInitializeBody(id: 1)
-                ))
-                let head = try await connection.readResponseHead()
-                #expect(head.contains(" 200 "))
-                let sessionHeader = try #require(head.components(separatedBy: "\r\n").first {
-                    $0.lowercased().hasPrefix("mcp-session-id:")
-                })
-                let sessionID = String(sessionHeader.dropFirst("mcp-session-id:".count))
-                    .trimmingCharacters(in: .whitespaces)
-                var response = Data()
-                repeat {
-                    response.append(try await connection.readUntil(Data("\n\n".utf8)))
-                } while String(decoding: response, as: UTF8.self).contains("data: {") == false
-                #expect(try decodeSSEJSON(from: response)["result"] != nil)
-                await server.waitUntilResponseEndWriteIsHeldForTesting()
-                connection.reset()
-                await server.releaseResponseEndWriteForTesting()
-                await server.waitUntilSessionRequestRetirementIsHeldForTesting()
-                let sessionCount = await server.sessionCountForTesting()
-                await server.releaseSessionRequestRetirementForTesting()
-                try #require(sessionCount == 1)
-
-                _ = try await postJSONRPCData(
-                    endpoint: endpoint,
-                    sessionID: sessionID,
-                    bodyData: makeJSONBody(["jsonrpc": "2.0", "method": "notifications/initialized"]),
-                    headers: ["MCP-Protocol-Version": "2025-11-25"],
-                    expectedStatusCode: 202
-                )
-                let result = try await postJSONRPC(
-                    endpoint: endpoint,
-                    sessionID: sessionID,
-                    body: [
-                        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                        "params": ["name": "review_list", "arguments": ["limit": 1]],
-                    ]
-                )
-                #expect(result["result"] != nil)
-                #expect(result["error"] == nil)
-            } catch {
-                connection.reset()
-                await server.releaseResponseEndWriteForTesting()
-                await server.releaseSessionRequestRetirementForTesting()
-                throw error
-            }
+            let body = try makeReviewStartBody(id: 1)
+            let mismatch = try decodeJSON(from: await postJSONRPCData(
+                endpoint: endpoint, key: UUID(), bodyData: body,
+                headers: ["Mcp-Name": "review_list"], expectedStatusCode: 400
+            ))
+            #expect(mismatch.value(for: ["error", "code"]) as? Int == -32020)
+            let missing = try decodeJSON(from: await postJSONRPCData(endpoint: endpoint, key: nil, bodyData: body))
+            #expect(missing.value(for: ["result", "isError"]) as? Bool == true)
+            #expect(store.jobs.isEmpty)
         }
     }
 
-    @Test func toolsListMatchesPublishedV062Golden() async throws {
+    @Test func toolsListMatchesStatelessContract() async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
             backend: TestingCodexReviewStoreBackend(reviewBackend: backend)
         )
 
         try await withHTTPServer(store: store) { server in
-            let sessionID = try await initializeSession(endpoint: await server.url)
+            let key = UUID()
             let response = try await postJSONRPC(
                 endpoint: await server.url,
-                sessionID: sessionID,
+                key: key,
                 body: [
                     "jsonrpc": "2.0",
                     "id": 2,
@@ -228,7 +218,7 @@ struct CodexReviewMCPHTTPServerTests {
             )
             let actualTools = try #require(response.value(for: ["result", "tools"]) as? [[String: Any]])
             let goldenURL = try #require(Bundle.module.url(
-                forResource: "tools-list-v0.6.2",
+                forResource: "tools-list-2026-07-28",
                 withExtension: "json"
             ))
             let goldenTools = try #require(
@@ -257,39 +247,19 @@ struct CodexReviewMCPHTTPServerTests {
             adapter: CodexReviewMCPServer(store: store),
             configuration: .init(host: "review.local", port: 9417)
         )
-        let initializeBody = try makeJSONBody([
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": [
-                "protocolVersion": "2025-11-25",
-                "capabilities": [:],
-                "clientInfo": [
-                    "name": "CodexReviewKitTests",
-                    "version": "0.0.0",
-                ],
-            ],
-        ])
-        let response = await server.validationResponseForTesting(HTTPRequest(
-            method: "POST",
-            headers: [
-                HTTPHeaderName.host: "review.local:9417",
-                HTTPHeaderName.accept: "text/event-stream, application/json",
+        let validators = await server.validators(port: 9417)
+        let pipeline = StandardValidationPipeline(validators: validators)
+        let context = HTTPValidationContext(method: "POST", supportedProtocolVersions: Set(Version.stateless))
+        func request(host: String) -> HTTPRequest {
+            HTTPRequest(method: "POST", headers: [
+                HTTPHeaderName.host: host,
+                HTTPHeaderName.accept: "application/json, text/event-stream",
                 HTTPHeaderName.contentType: "application/json",
-            ],
-            body: initializeBody,
-            path: "/mcp"
-        ))
-        let denied = await server.validationResponseForTesting(HTTPRequest(
-            method: "POST",
-            headers: [
-                HTTPHeaderName.host: "other.local:9417",
-                HTTPHeaderName.accept: "text/event-stream, application/json",
-                HTTPHeaderName.contentType: "application/json",
-            ],
-            body: initializeBody,
-            path: "/mcp"
-        ))
+                HTTPHeaderName.protocolVersion: "2026-07-28",
+            ])
+        }
+        let response = await pipeline.validate(request(host: "review.local:9417"), context: context)
+        let denied = await pipeline.validate(request(host: "other.local:9417"), context: context)
 
         #expect(response == nil)
         #expect(denied?.statusCode == 421)
@@ -346,85 +316,6 @@ struct CodexReviewMCPHTTPServerTests {
         #expect(await server.currentGenerationIDForTesting() == 2)
         #expect(await server.url.port != 0)
         try await server.stop()
-    }
-
-    @Test func initializingSessionPublishesBeforeItsStoppingGenerationClosesIt() async throws {
-        let server = makeHTTPServer()
-        try await server.start()
-        let endpoint = await server.url
-        await server.holdNextSessionStartCompletionForTesting()
-        let initializeBody = try makeJSONBody([
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": [
-                "protocolVersion": "2025-11-25",
-                "capabilities": [:],
-                "clientInfo": [
-                    "name": "CodexReviewKitTests",
-                    "version": "0.0.0",
-                ],
-            ],
-        ])
-        let initialization = Task { () -> Int? in
-            do {
-                var request = URLRequest(url: endpoint)
-                request.httpMethod = "POST"
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.setValue(
-                    "text/event-stream, application/json",
-                    forHTTPHeaderField: "Accept"
-                )
-                request.httpBody = initializeBody
-                let (_, response) = try await URLSession.shared.data(for: request)
-                return (response as? HTTPURLResponse)?.statusCode
-            } catch {
-                return nil
-            }
-        }
-
-        await server.waitUntilSessionStartCompletionIsHeldForTesting()
-        #expect(await server.sessionCountForTesting() == 1)
-        let stop = Task { try await server.stop() }
-        #expect(await waitUntil(timeout: .seconds(2)) {
-            await server.networkResourceSnapshotForTesting()?.phase == .draining(.serverStop)
-        })
-        #expect(await server.eventLoopGroupShutdownCountForTesting() == 0)
-
-        await server.releaseSessionStartCompletionForTesting()
-        #expect(await initialization.value == 200)
-        try await stop.value
-        #expect(await server.sessionCountForTesting() == 0)
-        #expect(await server.currentGenerationIDForTesting() == nil)
-
-        try await server.start()
-        #expect(await server.sessionCountForTesting() == 0)
-        try await server.stop()
-    }
-
-    @Test func promotedInitializingSessionPublishesAfterRunningAdmissionCloses() async throws {
-        let server = makeHTTPServer()
-        try await server.start()
-        let endpoint = await server.url
-        await server.holdNextSessionStartCompletionForTesting()
-        let connection = try await RawHTTPConnection.connect(to: endpoint)
-        try await connection.send(rawHTTPRequest(
-            endpoint: endpoint,
-            sessionID: nil,
-            body: makeInitializeBody(id: 70)
-        ))
-        await server.waitUntilSessionStartCompletionIsHeldForTesting()
-        #expect(await server.sessionCountForTesting() == 1)
-
-        await server.closeAdmission()
-        await server.releaseSessionStartCompletionForTesting()
-        #expect(try await connection.readResponseHead().contains(" 200 "))
-        connection.close()
-
-        #expect(await server.sessionCountForTesting() == 1)
-        #expect(await server.currentGenerationIDForTesting() != nil)
-        try await server.stop()
-        #expect(await server.sessionCountForTesting() == 0)
     }
 
     @Test func listenerGenerationConcurrentStopAndRestartJoinOneTeardown() async throws {
@@ -630,7 +521,7 @@ struct CodexReviewMCPHTTPServerTests {
 
         try await withHTTPServer(store: store) { server in
             let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
+            let key = UUID()
             let connection = try await RawHTTPConnection.connect(to: endpoint)
             defer { connection.close() }
             let first = try makeReviewStartBody(id: 2)
@@ -639,11 +530,11 @@ struct CodexReviewMCPHTTPServerTests {
             try await connection.send(
                 rawHTTPRequest(
                     endpoint: endpoint,
-                    sessionID: sessionID,
+                    key: key,
                     headers: [("Connection", "close")],
                     body: first
                 )
-                    + rawHTTPRequest(endpoint: endpoint, sessionID: sessionID, body: second)
+                    + rawHTTPRequest(endpoint: endpoint, key: key, body: second)
             )
             try await backend.waitForStartReview(timeout: .seconds(2))
 
@@ -655,13 +546,17 @@ struct CodexReviewMCPHTTPServerTests {
 
             await startGate.open()
             await backend.yield(.completedReview(summary: "Done", text: "review text"))
-            #expect(try await connection.readResponseHead().contains(" 200 "))
+            let head = try await connection.readResponseHead()
+            #expect(head.contains(" 200 "))
+            let length = try #require(head.components(separatedBy: "\r\n")
+                .first { $0.lowercased().hasPrefix("content-length: ") }
+                .flatMap { Int($0.dropFirst("content-length: ".count)) })
             let responseBody = try await connection.readUntilEOF()
-            #expect(try decodeSSEJSON(from: responseBody)["id"] as? Int == 2)
+            #expect(try decodeJSON(from: responseBody.prefix(length))["id"] as? Int == 2)
         }
     }
 
-    @Test func openGETKeepsSameConnectionPOSTOutsideAdmission() async throws {
+    @Test func subscriptionKeepsSameConnectionPOSTOutsideAdmission() async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
             backend: TestingCodexReviewStoreBackend(reviewBackend: backend)
@@ -669,22 +564,21 @@ struct CodexReviewMCPHTTPServerTests {
 
         try await withHTTPServer(store: store) { server in
             let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
+            let key = UUID()
             let connection = try await RawHTTPConnection.connect(to: endpoint)
             defer { connection.close() }
-            let get = try rawHTTPRequest(
+            let subscription = try rawHTTPRequest(
                 endpoint: endpoint,
-                method: "GET",
-                sessionID: sessionID,
-                headers: [("Accept", "text/event-stream, application/json")]
+                key: key,
+                body: makeSubscriptionBody()
             )
             let post = try rawHTTPRequest(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 body: makeReviewStartBody(id: 2)
             )
 
-            try await connection.send(get + post)
+            try await connection.send(subscription + post)
             #expect(try await connection.readResponseHead().contains(" 200 "))
 
             let snapshot = try #require(await server.networkResourceSnapshotForTesting())
@@ -693,7 +587,7 @@ struct CodexReviewMCPHTTPServerTests {
         }
     }
 
-    @Test func sameSessionDifferentConnectionsRemainParallel() async throws {
+    @Test func sameClientDifferentConnectionsRemainParallel() async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
             backend: TestingCodexReviewStoreBackend(reviewBackend: backend),
@@ -702,20 +596,19 @@ struct CodexReviewMCPHTTPServerTests {
 
         try await withHTTPServer(store: store) { server in
             let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
+            let key = UUID()
             let streamConnection = try await RawHTTPConnection.connect(to: endpoint)
             defer { streamConnection.close() }
             try await streamConnection.send(rawHTTPRequest(
                 endpoint: endpoint,
-                method: "GET",
-                sessionID: sessionID,
-                headers: [("Accept", "text/event-stream, application/json")]
+                key: key,
+                body: makeSubscriptionBody()
             ))
             #expect(try await streamConnection.readResponseHead().contains(" 200 "))
 
             async let response = postJSONRPCData(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 bodyData: makeReviewStartBody(id: 2)
             )
             try await backend.waitForStartReview(timeout: .seconds(2))
@@ -728,49 +621,6 @@ struct CodexReviewMCPHTTPServerTests {
         }
     }
 
-    @Test func deletedSessionCannotHandOffHeldToolCallToSDK() async throws {
-        let backend = FakeCodexReviewBackend()
-        let store = CodexReviewStore.makeTestingStore(
-            backend: TestingCodexReviewStoreBackend(reviewBackend: backend),
-            idGenerator: .init(next: { "job-1" })
-        )
-        let server = CodexReviewMCPHTTPServer(
-            adapter: CodexReviewMCPServer(store: store),
-            configuration: .init(host: "127.0.0.1", port: 0)
-        )
-        try await server.start()
-        do {
-            let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
-            await server.holdNextSessionRequestHandoffForTesting()
-            let toolCall = Task {
-                try await postJSONRPCData(
-                    endpoint: endpoint,
-                    sessionID: sessionID,
-                    bodyData: makeReviewStartBody(id: 44),
-                    expectedStatusCode: 503
-                )
-            }
-
-            await server.waitUntilSessionRequestHandoffIsHeldForTesting()
-            #expect(try await deleteSession(
-                endpoint: endpoint,
-                sessionID: sessionID
-            ).statusCode == 200)
-            await server.releaseSessionRequestHandoffForTesting()
-            _ = try await toolCall.value
-
-            #expect(await backend.recordedCommands().contains {
-                if case .startReview = $0 { true } else { false }
-            } == false)
-            try await server.stop()
-        } catch {
-            await server.releaseSessionRequestHandoffForTesting()
-            try? await server.stop()
-            throw error
-        }
-    }
-
     @Test func nonKeepAliveRequestRejectsPipelinedMutationBeforeDomainAdmission() async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
@@ -780,18 +630,18 @@ struct CodexReviewMCPHTTPServerTests {
 
         try await withHTTPServer(store: store) { server in
             let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
+            let key = UUID()
             let connection = try await RawHTTPConnection.connect(to: endpoint)
             defer { connection.close() }
             let first = try rawHTTPRequest(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 headers: [("Connection", "close")],
                 body: makeToolsListBody(id: 2)
             )
             let mutation = try rawHTTPRequest(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 body: makeReviewStartBody(id: 3)
             )
 
@@ -811,19 +661,18 @@ struct CodexReviewMCPHTTPServerTests {
 
         try await withHTTPServer(store: store) { server in
             let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
+            let key = UUID()
             let connection = try await RawHTTPConnection.connect(to: endpoint)
             defer { connection.close() }
             var requests = try rawHTTPRequest(
                 endpoint: endpoint,
-                method: "GET",
-                sessionID: sessionID,
-                headers: [("Accept", "text/event-stream, application/json")]
+                key: key,
+                body: makeSubscriptionBody()
             )
             for id in 2..<34 {
                 requests += try rawHTTPRequest(
                     endpoint: endpoint,
-                    sessionID: sessionID,
+                    key: key,
                     body: makeToolsListBody(id: id)
                 )
             }
@@ -850,14 +699,14 @@ struct CodexReviewMCPHTTPServerTests {
 
         try await withHTTPServer(store: store, configuration: configuration) { server in
             let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
+            let key = UUID()
             var exactBody = try makeToolsListBody(id: 2)
             exactBody.append(Data(repeating: 0x20, count: limit - exactBody.count))
 
             let exact = try await RawHTTPConnection.connect(to: endpoint)
             try await exact.send(rawHTTPRequest(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 body: exactBody
             ))
             #expect(try await exact.readResponseHead().contains(" 200 "))
@@ -866,7 +715,7 @@ struct CodexReviewMCPHTTPServerTests {
             let knownTooLarge = try await RawHTTPConnection.connect(to: endpoint)
             try await knownTooLarge.send(rawHTTPRequest(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 headers: [
                     ("Content-Length", "\(limit + 1)"),
                     ("Expect", "100-continue"),
@@ -881,7 +730,7 @@ struct CodexReviewMCPHTTPServerTests {
             let largerThanInt = try await RawHTTPConnection.connect(to: endpoint)
             try await largerThanInt.send(rawHTTPRequest(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 headers: [("Content-Length", "9223372036854775808")]
             ))
             #expect(try await largerThanInt.readResponseHead().contains(" 413 "))
@@ -894,7 +743,7 @@ struct CodexReviewMCPHTTPServerTests {
             chunkedBody.append(Data("\r\n1\r\nb\r\n".utf8))
             try await chunked.send(rawHTTPRequest(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 headers: [("Transfer-Encoding", "chunked")],
                 body: chunkedBody
             ))
@@ -914,13 +763,13 @@ struct CodexReviewMCPHTTPServerTests {
 
         try await withHTTPServer(store: store) { server in
             let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
+            let key = UUID()
             let body = try makeToolsListBody(id: 2)
             let connection = try await RawHTTPConnection.connect(to: endpoint)
             defer { connection.close() }
             try await connection.send(rawHTTPRequest(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 headers: [
                     ("Content-Length", "\(body.count)"),
                     ("Expect", "100-continue"),
@@ -936,7 +785,7 @@ struct CodexReviewMCPHTTPServerTests {
             let unsupported = try await RawHTTPConnection.connect(to: endpoint)
             try await unsupported.send(rawHTTPRequest(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 headers: [
                     ("Content-Length", "\(body.count)"),
                     ("Expect", "custom-expectation"),
@@ -950,7 +799,7 @@ struct CodexReviewMCPHTTPServerTests {
             try await http10.send(rawHTTPRequest(
                 endpoint: endpoint,
                 version: "HTTP/1.0",
-                sessionID: sessionID,
+                key: key,
                 headers: [
                     ("Content-Length", "\(body.count)"),
                     ("Expect", "100-continue"),
@@ -973,13 +822,13 @@ struct CodexReviewMCPHTTPServerTests {
 
         try await withHTTPServer(store: store) { server in
             let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
+            let key = UUID()
             let body = try makeToolsListBody(id: 2)
             let connection = try await RawHTTPConnection.connect(to: endpoint)
             defer { connection.close() }
             try await connection.send(rawHTTPRequest(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 headers: [
                     ("Content-Length", "\(body.count)"),
                     ("Expect", "100-continue"),
@@ -996,101 +845,42 @@ struct CodexReviewMCPHTTPServerTests {
         }
     }
 
-    @Test func networkFiniteStreamExhaustionFinishesItsActiveRequest() async throws {
-        try await withHTTPServer(store: CodexReviewStore.makeTestingStore(
-            backend: TestingCodexReviewStoreBackend(reviewBackend: FakeCodexReviewBackend())
-        )) { server in
-            let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
-            await server.waitUntilSessionRequestsDrainForTesting(sessionID: sessionID)
-            await server.holdNextWriterCompletionForTesting()
-            await server.holdNextSessionRequestRetirementForTesting()
-            let response = Task {
-                try await postJSONRPCData(
-                    endpoint: endpoint,
-                    sessionID: sessionID,
-                    bodyData: makeToolsListBody(id: 29)
-                )
-            }
-            await server.waitUntilWriterCompletionIsHeldForTesting()
-            #expect(await server.sessionRequestLeaseCountForTesting(sessionID: sessionID) == 1)
-
-            await server.releaseWriterCompletionForTesting()
-            await server.waitUntilSessionRequestRetirementIsHeldForTesting()
-            #expect(await server.sessionRequestLeaseCountForTesting(sessionID: sessionID) == 0)
-            await server.releaseSessionRequestRetirementForTesting()
-            _ = try await response.value
-        }
-    }
-
-    @Test func networkOpenStreamDisconnectFinishesItsActiveRequest() async throws {
-        let server = makeHTTPServer(configuration: .init(
-            host: "127.0.0.1",
-            port: 0,
-            streamHeartbeatInterval: .milliseconds(10)
-        ))
+    @Test func closingSubscriptionReleasesRequestWithoutClosingListener() async throws {
+        let server = makeHTTPServer(configuration: .init(host: "127.0.0.1", port: 0, keepAliveInterval: .milliseconds(10)))
         try await server.start()
         let endpoint = await server.url
-        let sessionID = try await initializeSession(endpoint: endpoint)
         let connection = try await RawHTTPConnection.connect(to: endpoint)
-        try await connection.send(rawHTTPRequest(
-            endpoint: endpoint,
-            method: "GET",
-            sessionID: sessionID,
-            headers: [("Accept", "text/event-stream, application/json")]
-        ))
-        _ = try await connection.readResponseHead()
-        #expect(await server.sessionRequestLeaseCountForTesting(sessionID: sessionID) == 1)
+        try await connection.send(rawHTTPRequest(endpoint: endpoint, key: nil, body: makeSubscriptionBody()))
+        let head = try await connection.readResponseHead()
+        try #require(head.lowercased().contains("text/event-stream"))
+        let acknowledgement = try await connection.readUntil(Data("\n\n".utf8))
+        #expect(String(decoding: acknowledgement, as: UTF8.self).contains("notifications/subscriptions/acknowledged"))
+        let heartbeat = try await connection.readUntil(Data("\n\n".utf8))
+        #expect(String(decoding: heartbeat, as: UTF8.self).contains(": keep-alive"))
         connection.reset()
         #expect(await waitUntil(timeout: .seconds(2)) {
-            await server.sessionRequestLeaseCountForTesting(sessionID: sessionID) == 0
+            await server.networkResourceSnapshotForTesting()?.connections.flatMap(\.requests).isEmpty == true
         })
         try await server.stop()
     }
 
-    @Test func stopJoinsHeldFiniteResponseSource() async throws {
-        let server = makeHTTPServer()
-        try await server.start()
-        let endpoint = await server.url
-        let sessionID = try await initializeSession(endpoint: endpoint)
-        await server.holdNextFiniteSourceCompletionForTesting()
-        let response = Task {
-            try await postJSONRPCData(
-                endpoint: endpoint,
-                sessionID: sessionID,
-                bodyData: makeToolsListBody(id: 30)
-            )
-        }
-        await server.waitUntilFiniteSourceCompletionIsHeldForTesting()
-        #expect(try #require(await server.networkResourceSnapshotForTesting())
-            .connections.flatMap(\.requests).count == 1)
-
-        let stop = Task { try await server.stop() }
-        #expect(await server.waitForNetworkCloseWaiterRegistrationForTesting() == .registered)
-        #expect(await server.networkResourceSnapshotForTesting()?.phase == .draining(.serverStop))
-        #expect(await server.eventLoopGroupShutdownCountForTesting() == 0)
-        await server.releaseFiniteSourceCompletionForTesting()
-        #expect(try decodeSSEJSON(from: try await response.value)["id"] as? Int == 30)
-        try await stop.value
-        #expect(await server.eventLoopGroupShutdownCountForTesting() == 1)
-    }
-
-    @Test func finiteRequestBeginsItsSessionDomainWorkAfterDrainStarts() async throws {
+    @Test func finiteRequestBeginsItsDomainWorkAfterDrainStarts() async throws {
         let server = makeHTTPServer()
         try await server.start()
         do {
             let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
-            await server.waitUntilSessionRequestsDrainForTesting(sessionID: sessionID)
-            await server.holdNextSessionRequestHandoffForTesting()
+            let key = UUID()
+            await server.holdNextRequestHandoffForTesting()
             let response = Task {
                 try await postJSONRPCData(
                     endpoint: endpoint,
-                    sessionID: sessionID,
-                    bodyData: makeToolsListBody(id: 71)
+                    key: key,
+                    bodyData: makeJSONBody([
+                        "jsonrpc": "2.0", "id": 71, "method": "tools/call", "params": ["name": "review_list"],
+                    ])
                 )
             }
-            await server.waitUntilSessionRequestHandoffIsHeldForTesting()
+            await server.waitUntilRequestHandoffIsHeldForTesting()
 
             let stop = Task { try await server.stop() }
             #expect(await server.waitForNetworkCloseWaiterRegistrationForTesting() == .registered)
@@ -1100,12 +890,12 @@ struct CodexReviewMCPHTTPServerTests {
             #expect(draining.pendingDomainWorkCount == 0)
             #expect(await server.eventLoopGroupShutdownCountForTesting() == 0)
 
-            await server.releaseSessionRequestHandoffForTesting()
-            #expect(try decodeSSEJSON(from: try await response.value)["id"] as? Int == 71)
+            await server.releaseRequestHandoffForTesting()
+            #expect(try decodeJSON(from: try await response.value)["id"] as? Int == 71)
             try await stop.value
             #expect(await server.eventLoopGroupShutdownCountForTesting() == 1)
         } catch {
-            await server.releaseSessionRequestHandoffForTesting()
+            await server.releaseRequestHandoffForTesting()
             try? await server.stop()
             throw error
         }
@@ -1115,12 +905,12 @@ struct CodexReviewMCPHTTPServerTests {
         let server = makeHTTPServer()
         try await server.start()
         let endpoint = await server.url
-        let sessionID = try await initializeSession(endpoint: endpoint)
+        let key = UUID()
         await server.holdNextResponseEndWriteForTesting()
         let response = Task {
             try await postJSONRPCData(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 bodyData: makeToolsListBody(id: 72)
             )
         }
@@ -1135,7 +925,7 @@ struct CodexReviewMCPHTTPServerTests {
         #expect(await server.eventLoopGroupShutdownCountForTesting() == 0)
 
         await server.releaseResponseEndWriteForTesting()
-        #expect(try decodeSSEJSON(from: try await response.value)["id"] as? Int == 72)
+        #expect(try decodeJSON(from: try await response.value)["id"] as? Int == 72)
         try await stop.value
         #expect(await server.eventLoopGroupShutdownCountForTesting() == 1)
     }
@@ -1144,13 +934,12 @@ struct CodexReviewMCPHTTPServerTests {
         let server = makeHTTPServer()
         try await server.start()
         let endpoint = await server.url
-        let sessionID = try await initializeSession(endpoint: endpoint)
-        await server.waitUntilSessionRequestsDrainForTesting(sessionID: sessionID)
+        let key = UUID()
         await server.holdNextWriterFinalizationForTesting()
         let response = Task {
             try await postJSONRPCData(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 bodyData: makeToolsListBody(id: 73)
             )
         }
@@ -1165,7 +954,7 @@ struct CodexReviewMCPHTTPServerTests {
         #expect(await server.eventLoopGroupShutdownCountForTesting() == 0)
 
         await server.releaseWriterFinalizationForTesting()
-        #expect(try decodeSSEJSON(from: try await response.value)["id"] as? Int == 73)
+        #expect(try decodeJSON(from: try await response.value)["id"] as? Int == 73)
         try await stop.value
         #expect(await server.eventLoopGroupShutdownCountForTesting() == 1)
     }
@@ -1183,27 +972,19 @@ struct CodexReviewMCPHTTPServerTests {
         )
         try await server.start()
         let endpoint = await server.url
-        let sessionID = try await initializeSession(endpoint: endpoint)
+        let key = UUID()
         let running = try await store.startReview(
-            sessionID: sessionID,
+            sessionID: CodexReviewMCP.ownerID(for: key),
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
             waitTimeout: .zero
         )
         await backend.waitForStartReview()
         await backend.holdCleanupReview(with: cleanupRelease)
 
-        let tools = try decodeSSEJSON(from: try await postJSONRPCData(
-            endpoint: endpoint,
-            sessionID: sessionID,
-            bodyData: makeToolsListBody(id: 40),
-            headers: [MCPHTTPNetworkResourceOwner.operationTokenHeaderName: "client-spoof"]
-        ))
-        #expect((tools["result"] as? [String: Any])?["tools"] != nil)
-
         let response = Task {
             try await postJSONRPCData(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 bodyData: try makeJSONBody([
                     "jsonrpc": "2.0",
                     "id": 41,
@@ -1212,7 +993,8 @@ struct CodexReviewMCPHTTPServerTests {
                         "name": "review_cancel",
                         "arguments": ["jobId": running.jobID],
                     ],
-                ])
+                ]),
+                headers: ["x-cOdExReViEw-ReQuEsT-oPeRaTiOn": "client-spoof"]
             )
         }
         try await backend.waitForInterruptReview(timeout: .seconds(2))
@@ -1229,63 +1011,67 @@ struct CodexReviewMCPHTTPServerTests {
         #expect(await server.eventLoopGroupShutdownCountForTesting() == 0)
 
         await cleanupRelease.open()
-        #expect(try decodeSSEJSON(from: try await response.value)["id"] as? Int == 41)
+        #expect(try decodeJSON(from: try await response.value)["id"] as? Int == 41)
         try await stop.value
         #expect(await server.eventLoopGroupShutdownCountForTesting() == 1)
     }
 
-    @Test func heldPhysicalBodyWriteAllowsOneSourceRead() async throws {
-        let server = makeHTTPServer()
+    @Test func subscriptionWaitsForEachWriteAndStopsBeforeEventLoopShutdown() async throws {
+        let server = makeHTTPServer(configuration: .init(host: "127.0.0.1", port: 0, keepAliveInterval: .milliseconds(10)))
         try await server.start()
         let endpoint = await server.url
-        let sessionID = try await initializeSession(endpoint: endpoint)
+        let connection = try await RawHTTPConnection.connect(to: endpoint)
+        defer { connection.close() }
         await server.holdNextResponseBodyWriteForTesting()
-        let response = Task {
-            try await postJSONRPCData(
-                endpoint: endpoint,
-                sessionID: sessionID,
-                bodyData: makeToolsListBody(id: 31)
-            )
-        }
+        try await connection.send(rawHTTPRequest(
+            endpoint: endpoint,
+            key: nil,
+            headers: [("Mcp-Method", "subscriptions/listen \t")],
+            body: makeSubscriptionBody()
+        ))
+        let head = try await connection.readResponseHead()
+        try #require(head.lowercased().contains("text/event-stream"))
         await server.waitUntilResponseBodyWriteIsHeldForTesting()
+        let subscription = await server.networkResourceSnapshotForTesting()?.connections.flatMap(\.requests).first
         #expect(await server.responseSourceReadCountForTesting() == 1)
         await server.releaseResponseBodyWriteForTesting()
-        _ = try await response.value
+        try #require(subscription?.shutdownDisposition == .closeable)
+        _ = try await connection.readUntil(Data(": keep-alive\n\n".utf8))
         #expect(await server.responseSourceReadCountForTesting() >= 2)
-        try await server.stop()
-    }
-
-    @Test func repeatedHeartbeatsCannotOvertakePendingBody() async {
-        #expect(await CodexReviewMCPHTTPServer.responseRendezvousPrioritizesBodyForTesting())
-    }
-
-    @Test func stopJoinsWriterBeforeEventLoopShutdown() async throws {
-        let server = makeHTTPServer()
-        try await server.start()
-        let endpoint = await server.url
-        let sessionID = try await initializeSession(endpoint: endpoint)
-        await server.waitUntilSessionRequestsDrainForTesting(sessionID: sessionID)
         await server.holdNextWriterCompletionForTesting()
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "GET"
-        request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
-        request.setValue(sessionID, forHTTPHeaderField: "MCP-Session-Id")
-        let (bytes, _) = try await URLSession.shared.bytes(for: request)
-
         let stop = Task { try await server.stop() }
         await server.waitUntilWriterCompletionIsHeldForTesting()
         #expect(await server.eventLoopGroupShutdownCountForTesting() == 0)
         await server.releaseWriterCompletionForTesting()
         try await stop.value
-        withExtendedLifetime(bytes) {}
         #expect(await server.eventLoopGroupShutdownCountForTesting() == 1)
+    }
+
+    @Test func closingInputAfterPOSTStillDeliversTheReply() async throws {
+        let server = makeHTTPServer()
+        try await server.start()
+        let endpoint = await server.url
+        let connection = try await RawHTTPConnection.connect(to: endpoint)
+        defer { connection.close() }
+        await server.holdNextRequestHandoffForTesting()
+        try await connection.send(rawHTTPRequest(endpoint: endpoint, key: nil, body: makeToolsListBody(id: 31)))
+        await server.waitUntilRequestHandoffIsHeldForTesting()
+        try connection.finishSending()
+        let isDraining = await waitUntil(timeout: .seconds(2)) {
+            await server.networkResourceSnapshotForTesting()?.connections.first?.phase == .draining(.peerClosed)
+        }
+        await server.releaseRequestHandoffForTesting()
+        #expect(isDraining)
+        #expect(try await connection.readResponseHead().contains(" 200 "))
+        #expect(try decodeJSON(from: await connection.readUntilEOF())["id"] as? Int == 31)
+        try await server.stop()
     }
 
     @Test func loneNonPersistentRequestsSendCompleteResponseThenEOF() async throws {
         let server = makeHTTPServer()
         try await server.start()
         let endpoint = await server.url
-        let sessionID = try await initializeSession(endpoint: endpoint)
+        let key = UUID()
         for (version, connectionHeader, id) in [
             ("HTTP/1.0", Optional<String>.none, 32),
             ("HTTP/1.1", Optional("close"), 33),
@@ -1294,7 +1080,7 @@ struct CodexReviewMCPHTTPServerTests {
             try await connection.send(rawHTTPRequest(
                 endpoint: endpoint,
                 version: version,
-                sessionID: sessionID,
+                key: key,
                 headers: connectionHeader.map { [("Connection", $0)] } ?? [],
                 body: makeToolsListBody(id: id)
             ))
@@ -1302,42 +1088,22 @@ struct CodexReviewMCPHTTPServerTests {
             let body = try await connection.readUntilEOF()
             connection.close()
             #expect(head.contains(" 200 "))
-            #expect(try decodeSSEJSON(from: body)["id"] as? Int == id)
-            if version == "HTTP/1.1" {
-                #expect(body.suffix(5) == Data("0\r\n\r\n".utf8))
-            }
+            #expect(try decodeJSON(from: body)["id"] as? Int == id)
+            #expect(head.lowercased().contains("content-length: \(body.count)"))
         }
         try await server.stop()
-    }
-
-    @Test func channelCloseCancelsOpenSSEWithoutLateEventLoopWork() async throws {
-        let server = makeHTTPServer(configuration: .init(
-            host: "127.0.0.1",
-            port: 0,
-            streamHeartbeatInterval: .milliseconds(10)
-        ))
-        try await server.start()
-        let sessionID = try await initializeSession(endpoint: await server.url)
-        try await openAndCloseRawEventStream(endpoint: await server.url, sessionID: sessionID)
-        #expect(await waitUntil(timeout: .seconds(2)) {
-            await server.networkResourceSnapshotForTesting()?.connections
-                .flatMap(\.requests).isEmpty == true
-        })
-        try await server.stop()
-        #expect(await server.eventLoopGroupShutdownCountForTesting() == 1)
     }
 
     @Test func acknowledgedResponseEndWinsConcurrentStop() async throws {
         let server = makeHTTPServer()
         try await server.start()
         let endpoint = await server.url
-        let sessionID = try await initializeSession(endpoint: endpoint)
-        await server.waitUntilSessionRequestsDrainForTesting(sessionID: sessionID)
+        let key = UUID()
         await server.holdNextResponseEndAcknowledgementForTesting()
         let response = Task {
             try await postJSONRPCData(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 bodyData: makeToolsListBody(id: 34)
             )
         }
@@ -1359,45 +1125,49 @@ struct CodexReviewMCPHTTPServerTests {
         try await stop.value
     }
 
-    @Test func clientDisconnectDrainsOwnedFiniteSource() async throws {
-        let server = makeHTTPServer()
-        try await server.start()
-        let endpoint = await server.url
-        let sessionID = try await initializeSession(endpoint: endpoint)
-        await server.waitUntilSessionRequestsDrainForTesting(sessionID: sessionID)
-        await server.holdNextFiniteSourceCompletionForTesting()
-        await server.holdNextWriterFinalizationForTesting()
-        let connection = try await RawHTTPConnection.connect(to: endpoint)
-        try await connection.send(rawHTTPRequest(
-            endpoint: endpoint,
-            sessionID: sessionID,
-            body: makeToolsListBody(id: 35)
-        ))
-        await server.waitUntilFiniteSourceCompletionIsHeldForTesting()
-        _ = try await connection.readResponseHead()
-        let requestID = try #require(await server.networkResourceSnapshotForTesting()?
-            .connections.flatMap(\.requests).first?.id)
-        connection.reset()
-        await server.releaseFiniteSourceCompletionForTesting()
-        await server.waitUntilWriterFinalizationIsHeldForTesting()
-        let terminalCause = await server.waitUntilNetworkRequestTerminalForTesting(requestID: requestID)
-        #expect(terminalCause == .peerClosed || terminalCause.map {
-            if case .transportFailure = $0 { true } else { false }
-        } == true)
-        #expect(try #require(await server.networkResourceSnapshotForTesting())
-            .connections.flatMap(\.requests).count == 1)
-        let closing = try #require(await server.networkResourceSnapshotForTesting()?
-            .connections.flatMap(\.requests).first)
-        #expect(closing.responseEnd == .closed)
-        #expect(closing.terminalCause == .peerClosed || closing.terminalCause.map {
-            if case .transportFailure = $0 { true } else { false }
-        } == true)
-        await server.releaseWriterFinalizationForTesting()
-        #expect(await waitUntil(timeout: .seconds(2)) {
-            await server.networkResourceSnapshotForTesting()?.connections
-                .flatMap(\.requests).isEmpty == true
-        })
-        try await server.stop()
+    @Test(arguments: [true, false])
+    func disconnectEndsWaitButLeavesAcceptedJobAvailableToItsOwner(reset: Bool) async throws {
+        let backend = FakeCodexReviewBackend()
+        let store = CodexReviewStore.makeTestingStore(
+            backend: TestingCodexReviewStoreBackend(reviewBackend: backend),
+            idGenerator: .init(next: { "job-live" })
+        )
+        let configuration = CodexReviewMCPHTTPServer.Configuration(
+            host: "127.0.0.1", port: 0, boundedReviewWaitDuration: .seconds(5)
+        )
+        try await withHTTPServer(store: store, configuration: configuration) { server in
+            let endpoint = await server.url
+            let key = UUID()
+            let connection = try await RawHTTPConnection.connect(to: endpoint)
+            try await connection.send(rawHTTPRequest(endpoint: endpoint, key: key, body: makeReviewStartBody(id: 2)))
+            defer { connection.close() }
+            try await backend.waitForStartReview(timeout: .seconds(2))
+            if reset {
+                connection.reset()
+            } else {
+                try connection.finishSending()
+            }
+            try #require(await waitUntil(timeout: .seconds(2)) {
+                await server.networkResourceSnapshotForTesting()?.connections.flatMap(\.requests).isEmpty == true
+            })
+            if !reset {
+                #expect(try await connection.readResponseHead().contains(" 200 "))
+                let reply = try decodeJSON(from: await connection.readUntilEOF())
+                #expect(reply.value(for: ["result", "structuredContent", "jobId"]) as? String == "job-live")
+                #expect(reply.value(for: ["result", "structuredContent", "lifecycle", "status"]) as? String == "running")
+            }
+            let list: [String: Any] = [
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": ["name": "review_list", "arguments": [:] as [String: Any]],
+            ]
+            let other = try await postJSONRPC(endpoint: endpoint, key: UUID(), body: list)
+            #expect((other.value(for: ["result", "structuredContent", "items"]) as? [[String: Any]])?.isEmpty == true)
+            let owned = try await postJSONRPC(endpoint: endpoint, key: key, body: list)
+            let jobs = try #require(owned.value(for: ["result", "structuredContent", "items"]) as? [[String: Any]])
+            #expect(jobs.first?["jobId"] as? String == "job-live")
+            #expect(jobs.first?.value(for: ["lifecycle", "status"]) as? String == "running")
+            await backend.yield(.completedReview(summary: "Done", text: "No findings."))
+        }
     }
 
     @Test func heldResponseEndWriteDoesNotBlockAnotherConnection() async throws {
@@ -1413,7 +1183,7 @@ struct CodexReviewMCPHTTPServerTests {
         }
         let request = try rawHTTPRequest(
             endpoint: endpoint,
-            sessionID: nil,
+            key: nil,
             headers: [("Connection", "close")],
             body: makeToolsListBody(id: 36)
         )
@@ -1422,10 +1192,10 @@ struct CodexReviewMCPHTTPServerTests {
 
         do {
             try await second.send(request)
-            #expect(try await second.readResponseHead().contains(" 400 "))
+            #expect(try await second.readResponseHead().contains(" 200 "))
             _ = try await second.readUntilEOF()
             await server.releaseResponseEndWriteForTesting()
-            #expect(try await first.readResponseHead().contains(" 400 "))
+            #expect(try await first.readResponseHead().contains(" 200 "))
             _ = try await first.readUntilEOF()
             try await server.stop()
         } catch {
@@ -1443,7 +1213,7 @@ struct CodexReviewMCPHTTPServerTests {
         let connection = try await RawHTTPConnection.connect(to: endpoint)
         try await connection.send(rawHTTPRequest(
             endpoint: endpoint,
-            sessionID: nil,
+            key: nil,
             body: makeToolsListBody(id: 36)
         ))
         await server.waitUntilResponseEndWriteIsHeldForTesting()
@@ -1455,7 +1225,7 @@ struct CodexReviewMCPHTTPServerTests {
             await server.networkResourceSnapshotForTesting()?.connections
                 .flatMap(\.requests).isEmpty == true
         })
-        #expect(try await connection.readResponseHead().contains(" 400 "))
+        #expect(try await connection.readResponseHead().contains(" 200 "))
         connection.close()
         try await server.stop()
     }
@@ -1485,7 +1255,7 @@ struct CodexReviewMCPHTTPServerTests {
 
         try await withHTTPServer(store: store) { server in
             let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
+            let key = UUID()
             let requestBody = try makeJSONBody([
                 "jsonrpc": "2.0",
                 "id": 2,
@@ -1504,13 +1274,13 @@ struct CodexReviewMCPHTTPServerTests {
             ])
             async let responseData = postJSONRPCData(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 bodyData: requestBody
             )
             await backend.yield(.completedReview(summary: "Done", text: "review text"))
-            let resolved = try decodeSSEJSON(from: try await responseData)
+            let resolved = try decodeJSON(from: try await responseData)
 
-            #expect(resolved.value(for: ["result", "isError"]) as? Bool == false)
+            #expect(resolved.value(for: ["result", "isError"]) == nil)
             #expect(resolved.value(for: ["result", "structuredContent", "jobId"]) as? String == "job-1")
             #expect(resolved.value(for: ["result", "structuredContent", "jobID"]) == nil)
             #expect(resolved.value(for: ["result", "structuredContent", "logs"]) == nil)
@@ -1520,14 +1290,13 @@ struct CodexReviewMCPHTTPServerTests {
             let commands = await backend.recordedCommands()
             #expect(commands.contains(.startReview(.init(
                 jobID: "job-1",
-                sessionID: sessionID,
+                sessionID: CodexReviewMCP.ownerID(for: key),
                 request: .init(cwd: "/tmp/project", target: .custom(instructions: "Focus on test coverage."))
             ))))
         }
     }
 
-    @Test(arguments: ["manual-test", "Claude Code"])
-    func streamableHTTPBoundsReviewStartAndContinuesWithReviewAwait(clientName: String) async throws {
+    @Test func streamableHTTPBoundsReviewStartAndContinuesWithReviewAwait() async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
             backend: TestingCodexReviewStoreBackend(reviewBackend: backend),
@@ -1535,13 +1304,13 @@ struct CodexReviewMCPHTTPServerTests {
         )
         let configuration = CodexReviewMCPHTTPServer.Configuration(
             port: 0,
-            streamHeartbeatInterval: nil,
+            keepAliveInterval: nil,
             boundedReviewWaitDuration: .milliseconds(50)
         )
 
         try await withHTTPServer(store: store, configuration: configuration) { server in
             let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint, clientName: clientName)
+            let key = UUID()
             let requestBody = try makeJSONBody([
                 "jsonrpc": "2.0",
                 "id": 2,
@@ -1553,16 +1322,22 @@ struct CodexReviewMCPHTTPServerTests {
                         "target": ["type": "uncommittedChanges"],
                     ],
                 ],
-            ])
+            ], progressToken: "review-progress")
             async let responseData = postJSONRPCData(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 bodyData: requestBody,
                 timeoutInterval: 2
             )
-            let running = try decodeSSEJSON(from: try await responseData)
+            let stream = String(decoding: try await responseData, as: UTF8.self)
+            let messages = try stream.split(separator: "\n").filter { $0.hasPrefix("data: ") }.map {
+                try decodeJSON(from: Data($0.dropFirst("data: ".count).utf8))
+            }
+            #expect(messages.first?["method"] as? String == "notifications/progress")
+            #expect(messages.first?.value(for: ["params", "progressToken"]) as? String == "review-progress")
+            let running = try #require(messages.last)
 
-            #expect(running.value(for: ["result", "isError"]) as? Bool == false)
+            #expect(running.value(for: ["result", "isError"]) == nil)
             #expect(running.value(for: ["result", "structuredContent", "jobId"]) as? String == "job-1")
             #expect(running.value(for: ["result", "structuredContent", "lifecycle", "status"]) as? String == "running")
             #expect(running.value(for: ["result", "structuredContent", "lifecycle", "terminal"]) is NSNull)
@@ -1573,7 +1348,7 @@ struct CodexReviewMCPHTTPServerTests {
             await backend.yield(.completedReview(summary: "Done", text: "review text"))
             let awaited = try await postJSONRPC(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 body: [
                     "jsonrpc": "2.0",
                     "id": 3,
@@ -1587,54 +1362,11 @@ struct CodexReviewMCPHTTPServerTests {
                 ]
             )
 
-            #expect(awaited.value(for: ["result", "isError"]) as? Bool == false)
+            #expect(awaited.value(for: ["result", "isError"]) == nil)
             #expect(awaited.value(for: ["result", "structuredContent", "lifecycle", "status"]) as? String == "succeeded")
             #expect(awaited.value(for: ["result", "structuredContent", "lifecycle", "terminal", "kind"]) as? String == "completed")
             #expect(awaited.value(for: ["result", "structuredContent", "output", "review"]) as? String == "review text")
             #expect(awaited.value(for: ["result", "structuredContent", "logs"]) == nil)
-        }
-    }
-
-    @Test func streamableHTTPBindsReviewStartToTransportSessionWhenArgumentIsOmitted() async throws {
-        let backend = FakeCodexReviewBackend()
-        let store = CodexReviewStore.makeTestingStore(
-            backend: TestingCodexReviewStoreBackend(reviewBackend: backend),
-            idGenerator: .init(next: { "job-1" })
-        )
-
-        try await withHTTPServer(store: store) { server in
-            let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
-            let requestBody = try makeJSONBody([
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": [
-                    "name": "review_start",
-                    "arguments": [
-                        "cwd": "/tmp/project",
-                        "target": [
-                            "type": "custom",
-                            "instructions": "Focus on test coverage.",
-                        ],
-                    ],
-                ],
-            ])
-            async let responseData = postJSONRPCData(
-                endpoint: endpoint,
-                sessionID: sessionID,
-                bodyData: requestBody
-            )
-            await backend.yield(.completedReview(summary: "Done", text: "review text"))
-            let resolved = try decodeSSEJSON(from: try await responseData)
-
-            #expect(resolved.value(for: ["result", "structuredContent", "jobId"]) as? String == "job-1")
-            let commands = await backend.recordedCommands()
-            #expect(commands.contains(.startReview(.init(
-                jobID: "job-1",
-                sessionID: sessionID,
-                request: .init(cwd: "/tmp/project", target: .custom(instructions: "Focus on test coverage."))
-            ))))
         }
     }
 
@@ -1647,7 +1379,7 @@ struct CodexReviewMCPHTTPServerTests {
 
         try await withHTTPServer(store: store) { server in
             let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
+            let key = UUID()
             let requestBody = try makeJSONBody([
                 "jsonrpc": "2.0",
                 "id": 2,
@@ -1662,11 +1394,11 @@ struct CodexReviewMCPHTTPServerTests {
             ])
             async let responseData = postJSONRPCData(
                 endpoint: endpoint,
-                sessionID: sessionID,
+                key: key,
                 bodyData: requestBody
             )
             await backend.yield(.failed("Backend failed"))
-            let resolved = try decodeSSEJSON(from: try await responseData)
+            let resolved = try decodeJSON(from: try await responseData)
 
             #expect(resolved.value(for: ["result", "isError"]) as? Bool == true)
             #expect(resolved.value(for: ["result", "structuredContent", "jobId"]) as? String == "job-1")
@@ -1676,16 +1408,16 @@ struct CodexReviewMCPHTTPServerTests {
         }
     }
 
-    @Test func streamableHTTPFiltersReviewListBySessionAndCWD() async throws {
+    @Test func streamableHTTPFiltersReviewListByClientAndCWD() async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
             backend: TestingCodexReviewStoreBackend(reviewBackend: backend)
         )
         try await withHTTPServer(store: store) { server in
-            let sessionID = try await initializeSession(endpoint: await server.url)
+            let key = UUID()
             let included = CodexReviewJob.makeForTesting(
                 id: "job-included",
-                sessionID: sessionID,
+                sessionID: CodexReviewMCP.ownerID(for: key),
                 cwd: "/tmp/project",
                 targetSummary: "Uncommitted changes",
                 status: .succeeded,
@@ -1701,7 +1433,7 @@ struct CodexReviewMCPHTTPServerTests {
             )
             let otherWorkspace = CodexReviewJob.makeForTesting(
                 id: "job-other-workspace",
-                sessionID: sessionID,
+                sessionID: CodexReviewMCP.ownerID(for: key),
                 cwd: "/tmp/other",
                 targetSummary: "Uncommitted changes",
                 status: .succeeded,
@@ -1717,7 +1449,7 @@ struct CodexReviewMCPHTTPServerTests {
             )
             let response = try await postJSONRPC(
                 endpoint: await server.url,
-                sessionID: sessionID,
+                key: key,
                 body: [
                     "jsonrpc": "2.0",
                     "id": 2,
@@ -1745,11 +1477,11 @@ struct CodexReviewMCPHTTPServerTests {
         )
 
         try await withHTTPServer(store: store) { server in
-            let sessionID = try await initializeSession(endpoint: await server.url)
+            let key = UUID()
             @MainActor func job(id: String, terminal: ReviewTerminalRecord? = nil) -> CodexReviewJob {
                 let job = CodexReviewJob.makeForTesting(
                     id: id,
-                    sessionID: sessionID,
+                    sessionID: CodexReviewMCP.ownerID(for: key),
                     cwd: "/tmp/project",
                     targetSummary: id,
                     status: .running,
@@ -1780,7 +1512,7 @@ struct CodexReviewMCPHTTPServerTests {
 
             let response = try await postJSONRPC(
                 endpoint: await server.url,
-                sessionID: sessionID,
+                key: key,
                 body: [
                     "jsonrpc": "2.0",
                     "id": 2,
@@ -1830,21 +1562,21 @@ struct CodexReviewMCPHTTPServerTests {
         }
     }
 
-    @Test func streamableHTTPScopesReviewReadToTransportSession() async throws {
+    @Test func streamableHTTPScopesReviewReadToClientKey() async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
             backend: TestingCodexReviewStoreBackend(reviewBackend: backend)
         )
 
         try await withHTTPServer(store: store) { server in
-            let sessionID = try await initializeSession(endpoint: await server.url)
+            let key = UUID()
             store.loadForTesting(
                 serverState: .running,
                 workspaces: [.init(cwd: "/tmp/project")],
                 jobs: [
                     CodexReviewJob.makeForTesting(
                         id: "job-in-session",
-                        sessionID: sessionID,
+                        sessionID: CodexReviewMCP.ownerID(for: key),
                         cwd: "/tmp/project",
                         targetSummary: "Included",
                         status: .succeeded,
@@ -1873,7 +1605,7 @@ struct CodexReviewMCPHTTPServerTests {
 
             let allowed = try await postJSONRPC(
                 endpoint: await server.url,
-                sessionID: sessionID,
+                key: key,
                 body: [
                     "jsonrpc": "2.0",
                     "id": 2,
@@ -1886,20 +1618,20 @@ struct CodexReviewMCPHTTPServerTests {
             )
             let denied = try await postJSONRPC(
                 endpoint: await server.url,
-                sessionID: sessionID,
+                key: key,
                 body: [
                     "jsonrpc": "2.0",
                     "id": 3,
                     "method": "tools/call",
                     "params": [
                         "name": "review_read",
-                        "arguments": ["jobID": "job-other-session"],
+                        "arguments": ["jobId": "job-other-session"],
                     ],
                 ]
             )
             let allLogs = try await postJSONRPC(
                 endpoint: await server.url,
-                sessionID: sessionID,
+                key: key,
                 body: [
                     "jsonrpc": "2.0",
                     "id": 4,
@@ -1914,7 +1646,7 @@ struct CodexReviewMCPHTTPServerTests {
                 ]
             )
 
-            #expect(allowed.value(for: ["result", "isError"]) as? Bool == false)
+            #expect(allowed.value(for: ["result", "isError"]) == nil)
             #expect(allowed.value(for: ["result", "structuredContent", "jobId"]) as? String == "job-in-session")
             let defaultLogs = allowed.value(for: ["result", "structuredContent", "logs"]) as? [[String: Any]]
             #expect(defaultLogs?.compactMap { $0["kind"] as? String } == ["command", "agentMessage"])
@@ -1958,7 +1690,7 @@ struct CodexReviewMCPHTTPServerTests {
         )
 
         try await withHTTPServer(store: store) { server in
-            let sessionID = try await initializeSession(endpoint: await server.url)
+            let key = UUID()
             let longLatest = "latest " + String(repeating: "x", count: 400)
             let entries = (0..<119).map { index in
                 ReviewLogEntry(kind: .progress, text: "line-\(index)")
@@ -1971,7 +1703,7 @@ struct CodexReviewMCPHTTPServerTests {
                 jobs: [
                     CodexReviewJob.makeForTesting(
                         id: "job-running",
-                        sessionID: sessionID,
+                        sessionID: CodexReviewMCP.ownerID(for: key),
                         cwd: "/tmp/project",
                         targetSummary: "Running",
                         status: .running,
@@ -1984,7 +1716,7 @@ struct CodexReviewMCPHTTPServerTests {
 
             let response = try await postJSONRPC(
                 endpoint: await server.url,
-                sessionID: sessionID,
+                key: key,
                 body: [
                     "jsonrpc": "2.0",
                     "id": 2,
@@ -2024,14 +1756,14 @@ struct CodexReviewMCPHTTPServerTests {
         )
 
         try await withHTTPServer(store: store) { server in
-            let sessionID = try await initializeSession(endpoint: await server.url)
+            let key = UUID()
             store.loadForTesting(
                 serverState: .running,
                 workspaces: [.init(cwd: "/tmp/project")],
                 jobs: [
                     CodexReviewJob.makeForTesting(
                         id: "job-running",
-                        sessionID: sessionID,
+                        sessionID: CodexReviewMCP.ownerID(for: key),
                         cwd: "/tmp/project",
                         targetSummary: "Running",
                         status: .running,
@@ -2042,7 +1774,7 @@ struct CodexReviewMCPHTTPServerTests {
 
             let negativeOffset = try await postJSONRPC(
                 endpoint: await server.url,
-                sessionID: sessionID,
+                key: key,
                 body: [
                     "jsonrpc": "2.0",
                     "id": 2,
@@ -2058,7 +1790,7 @@ struct CodexReviewMCPHTTPServerTests {
             )
             let tooLargeLimit = try await postJSONRPC(
                 endpoint: await server.url,
-                sessionID: sessionID,
+                key: key,
                 body: [
                     "jsonrpc": "2.0",
                     "id": 3,
@@ -2080,7 +1812,7 @@ struct CodexReviewMCPHTTPServerTests {
         }
     }
 
-    @Test func streamableHTTPCancelsReviewByTransportScopedSelector() async throws {
+    @Test func streamableHTTPCancelsReviewByClientScopedSelector() async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
             backend: TestingCodexReviewStoreBackend(reviewBackend: backend),
@@ -2088,10 +1820,10 @@ struct CodexReviewMCPHTTPServerTests {
         )
 
         try await withHTTPServer(store: store) { server in
-            let sessionID = try await initializeSession(endpoint: await server.url)
+            let key = UUID()
             let review = Task { @MainActor in
                 try await store.startReview(
-                    sessionID: sessionID,
+                    sessionID: CodexReviewMCP.ownerID(for: key),
                     request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
                 )
             }
@@ -2100,14 +1832,13 @@ struct CodexReviewMCPHTTPServerTests {
                 jobID: "job-running"
             ) != nil)
             let cancellation = Task {
-                let response = try await postJSONRPC(endpoint: await server.url, sessionID: sessionID, body: [
+                let response = try await postJSONRPC(endpoint: await server.url, key: key, body: [
                     "jsonrpc": "2.0",
                     "id": 2,
                     "method": "tools/call",
                     "params": [
                         "name": "review_cancel",
                         "arguments": [
-                            "sessionID": "other-session",
                             "cwd": "/tmp/project",
                             "statuses": ["running"],
                             "reason": "Stop from MCP",
@@ -2134,7 +1865,7 @@ struct CodexReviewMCPHTTPServerTests {
         }
     }
 
-    @Test func streamableHTTPCancelDefaultsSelectorToActiveJobsInTransportSession() async throws {
+    @Test func streamableHTTPCancelDefaultsToActiveJobsForClient() async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
             backend: TestingCodexReviewStoreBackend(reviewBackend: backend),
@@ -2142,10 +1873,10 @@ struct CodexReviewMCPHTTPServerTests {
         )
 
         try await withHTTPServer(store: store) { server in
-            let sessionID = try await initializeSession(endpoint: await server.url)
+            let key = UUID()
             let review = Task { @MainActor in
                 try await store.startReview(
-                    sessionID: sessionID,
+                    sessionID: CodexReviewMCP.ownerID(for: key),
                     request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
                 )
             }
@@ -2154,7 +1885,7 @@ struct CodexReviewMCPHTTPServerTests {
                 jobID: "job-running"
             ) != nil)
             let cancellation = Task {
-                let response = try await postJSONRPC(endpoint: await server.url, sessionID: sessionID, body: [
+                let response = try await postJSONRPC(endpoint: await server.url, key: key, body: [
                     "jsonrpc": "2.0",
                     "id": 2,
                     "method": "tools/call",
@@ -2188,14 +1919,14 @@ struct CodexReviewMCPHTTPServerTests {
         )
 
         try await withHTTPServer(store: store) { server in
-            let sessionID = try await initializeSession(endpoint: await server.url)
+            let key = UUID()
             store.loadForTesting(
                 serverState: .running,
                 workspaces: [.init(cwd: "/tmp/project")],
                 jobs: [
                     CodexReviewJob.makeForTesting(
                         id: "job-running-1",
-                        sessionID: sessionID,
+                        sessionID: CodexReviewMCP.ownerID(for: key),
                         cwd: "/tmp/project",
                         targetSummary: "First",
                         threadID: "thread-1",
@@ -2205,7 +1936,7 @@ struct CodexReviewMCPHTTPServerTests {
                     ),
                     CodexReviewJob.makeForTesting(
                         id: "job-running-2",
-                        sessionID: sessionID,
+                        sessionID: CodexReviewMCP.ownerID(for: key),
                         cwd: "/tmp/project",
                         targetSummary: "Second",
                         threadID: "thread-2",
@@ -2218,7 +1949,7 @@ struct CodexReviewMCPHTTPServerTests {
 
             let response = try await postJSONRPC(
                 endpoint: await server.url,
-                sessionID: sessionID,
+                key: key,
                 body: [
                     "jsonrpc": "2.0",
                     "id": 2,
@@ -2249,10 +1980,10 @@ struct CodexReviewMCPHTTPServerTests {
         )
 
         try await withHTTPServer(store: store) { server in
-            let sessionID = try await initializeSession(endpoint: await server.url)
+            let key = UUID()
             let review = Task { @MainActor in
                 try await store.startReview(
-                    sessionID: sessionID,
+                    sessionID: CodexReviewMCP.ownerID(for: key),
                     request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
                 )
             }
@@ -2260,8 +1991,14 @@ struct CodexReviewMCPHTTPServerTests {
                 "attempt-1",
                 jobID: "job-running"
             ) != nil)
+            let invalid = try await postJSONRPC(endpoint: await server.url, key: key, body: [
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": ["name": "review_cancel", "arguments": ["jobID": "unknown"]],
+            ])
+            #expect(invalid.value(for: ["result", "isError"]) as? Bool == true)
+            #expect(store.job(id: "job-running")?.cancellationRequested == false)
             let cancellation = Task {
-                let response = try await postJSONRPC(endpoint: await server.url, sessionID: sessionID, body: [
+                let response = try await postJSONRPC(endpoint: await server.url, key: key, body: [
                     "jsonrpc": "2.0",
                     "id": 2,
                     "method": "tools/call",
@@ -2287,138 +2024,14 @@ struct CodexReviewMCPHTTPServerTests {
         }
     }
 
-    @Test func streamableHTTPDoesNotExpireSessionWithActiveReviewRequest() async throws {
-        let backend = FakeCodexReviewBackend()
-        let gate = AsyncGate()
-        await backend.holdStartReview(with: gate)
-        let store = CodexReviewStore.makeTestingStore(
-            backend: TestingCodexReviewStoreBackend(reviewBackend: backend),
-            idGenerator: .init(next: { "job-1" })
-        )
-
-        try await withHTTPServer(
-            store: store,
-            configuration: .init(port: 0, sessionTimeout: 1)
-        ) { server in
-            let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
-            let requestBody = try makeJSONBody([
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": [
-                    "name": "review_start",
-                    "arguments": [
-                        "cwd": "/tmp/project",
-                        "target": ["type": "uncommittedChanges"],
-                    ],
-                ],
-            ])
-
-            async let responseData = postJSONRPCData(
-                endpoint: endpoint,
-                sessionID: sessionID,
-                bodyData: requestBody
-            )
-            await backend.waitForStartReview()
-            await server.runSessionCleanupForTesting(now: .distantFuture)
-            await gate.open()
-            await backend.yield(.completedReview(summary: "Done", text: "review text"))
-            let resolved = try decodeSSEJSON(from: try await responseData)
-
-            #expect(resolved.value(for: ["result", "structuredContent", "jobId"]) as? String == "job-1")
-            #expect(resolved.value(for: ["result", "structuredContent", "logs"]) == nil)
-            #expect(resolved.value(for: ["result", "structuredContent", "rawLogText"]) == nil)
-            let startText = (resolved.value(for: ["result", "content"]) as? [[String: Any]])?.first?["text"] as? String
-            #expect(startText == "review text")
-            #expect(startText?.contains("rawLogText") == false)
-            let tools = try await postJSONRPC(
-                endpoint: endpoint,
-                sessionID: sessionID,
-                body: [
-                    "jsonrpc": "2.0",
-                    "id": 3,
-                    "method": "tools/list",
-                ]
-            )
-            #expect((tools.value(for: ["result", "tools"]) as? [[String: Any]])?.isEmpty == false)
-        }
-    }
-
-    @Test func streamableHTTPDoesNotExpireSessionWithOpenEventStream() async throws {
-        let backend = FakeCodexReviewBackend()
-        let store = CodexReviewStore.makeTestingStore(
-            backend: TestingCodexReviewStoreBackend(reviewBackend: backend)
-        )
-
-        try await withHTTPServer(
-            store: store,
-            configuration: .init(port: 0, sessionTimeout: 1)
-        ) { server in
-            let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
-            var request = URLRequest(url: endpoint)
-            request.httpMethod = "GET"
-            request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
-            request.setValue(sessionID, forHTTPHeaderField: "MCP-Session-Id")
-
-            let (bytes, response) = try await URLSession.shared.bytes(for: request)
-            let httpResponse = try #require(response as? HTTPURLResponse)
-            #expect(httpResponse.statusCode == 200)
-
-            await server.runSessionCleanupForTesting(now: .distantFuture)
-
-            let tools = try await postJSONRPC(
-                endpoint: endpoint,
-                sessionID: sessionID,
-                body: [
-                    "jsonrpc": "2.0",
-                    "id": 3,
-                    "method": "tools/list",
-                ]
-            )
-            #expect((tools.value(for: ["result", "tools"]) as? [[String: Any]])?.isEmpty == false)
-            withExtendedLifetime(bytes) {}
-        }
-    }
-
-    @Test func streamableHTTPExpiresSessionAfterEventStreamDisconnects() async throws {
-        let backend = FakeCodexReviewBackend()
-        let store = CodexReviewStore.makeTestingStore(
-            backend: TestingCodexReviewStoreBackend(reviewBackend: backend)
-        )
-
-        try await withHTTPServer(
-            store: store,
-            configuration: .init(
-                host: "127.0.0.1",
-                port: 0,
-                sessionTimeout: 1,
-                streamHeartbeatInterval: .milliseconds(50)
-            )
-        ) { server in
-            let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
-
-            try await openAndCloseRawEventStream(endpoint: endpoint, sessionID: sessionID)
-            let streamReleased = await waitUntil(timeout: .seconds(2)) {
-                await server.sessionRequestLeaseCountForTesting(sessionID: sessionID) == 0
-            }
-            #expect(streamReleased)
-
-            await server.runSessionCleanupForTesting(now: .distantFuture)
-            #expect(await server.sessionRequestLeaseCountForTesting(sessionID: sessionID) == nil)
-        }
-    }
-
-    @Test func streamableHTTPKeepsJobIDCancellationInTransportSession() async throws {
+    @Test func streamableHTTPCannotCancelAnotherClientsJob() async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
             backend: TestingCodexReviewStoreBackend(reviewBackend: backend)
         )
 
         try await withHTTPServer(store: store) { server in
-            let sessionID = try await initializeSession(endpoint: await server.url)
+            let key = UUID()
             let other = CodexReviewJob.makeForTesting(
                 id: "job-other-session",
                 sessionID: "other-session",
@@ -2437,7 +2050,7 @@ struct CodexReviewMCPHTTPServerTests {
 
             let response = try await postJSONRPC(
                 endpoint: await server.url,
-                sessionID: sessionID,
+                key: key,
                 body: [
                     "jsonrpc": "2.0",
                     "id": 2,
@@ -2445,7 +2058,7 @@ struct CodexReviewMCPHTTPServerTests {
                     "params": [
                         "name": "review_cancel",
                         "arguments": [
-                            "jobID": "job-other-session",
+                            "jobId": "job-other-session",
                             "reason": "Stop from MCP",
                         ],
                     ],
@@ -2457,223 +2070,6 @@ struct CodexReviewMCPHTTPServerTests {
         }
     }
 
-    @Test func streamableHTTPDeleteClosesStoreSession() async throws {
-        let backend = FakeCodexReviewBackend()
-        let store = CodexReviewStore.makeTestingStore(
-            backend: TestingCodexReviewStoreBackend(reviewBackend: backend),
-            idGenerator: .init(next: { "job-running" })
-        )
-
-        try await withHTTPServer(store: store) { server in
-            let sessionID = try await initializeSession(endpoint: await server.url)
-            let review = Task { @MainActor in
-                try await store.startReview(
-                    sessionID: sessionID,
-                    request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-                )
-            }
-            try #require(await StoreSnapshotProbe(store: store).waitUntilRunAttempt(
-                "attempt-1",
-                jobID: "job-running"
-            ) != nil)
-            let deletion = Task {
-                try await deleteSession(endpoint: await server.url, sessionID: sessionID)
-            }
-            try await backend.waitForInterruptReview(timeout: .seconds(2))
-            await backend.yield(.cancelled(
-                "Cancellation requested because the MCP session closed."
-            ))
-            let response = try await deletion.value
-            let result = try await review.value
-
-            #expect(response.statusCode == 200)
-            #expect(result.core.lifecycle.status == .cancelled)
-            await #expect(throws: (any Error).self) {
-                try await store.startReview(
-                    sessionID: sessionID,
-                    request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-                )
-            }
-        }
-    }
-
-    @Test func duplicateDeletesJoinOneSemanticSessionClose() async throws {
-        let store = CodexReviewStore.makeTestingStore(
-            backend: TestingCodexReviewStoreBackend(reviewBackend: FakeCodexReviewBackend())
-        )
-
-        try await withHTTPServer(store: store) { server in
-            let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
-            await server.holdNextSessionCloseCompletionForTesting()
-            let firstDelete = Task {
-                try await deleteSession(endpoint: endpoint, sessionID: sessionID)
-            }
-            _ = await server.waitUntilSessionCloseCompletionIsHeldForTesting()
-            let receiptIdentity = await server.sessionCloseReceiptIdentityForTesting(sessionID: sessionID)
-            let initialJoinCount = await server.sessionCloseJoinCountForTesting()
-
-            let secondDelete = Task {
-                try await deleteSession(endpoint: endpoint, sessionID: sessionID)
-            }
-            let didJoin = await waitUntil(timeout: .seconds(2)) {
-                await server.sessionCloseJoinCountForTesting() == initialJoinCount + 1
-            }
-
-            #expect(didJoin)
-            #expect(receiptIdentity != nil)
-            #expect(await server.sessionCloseReceiptIdentityForTesting(sessionID: sessionID) == receiptIdentity)
-            #expect(await server.sessionCountForTesting() == 1)
-            await server.releaseSessionCloseCompletionForTesting()
-
-            #expect(try await firstDelete.value.statusCode == 200)
-            #expect(try await secondDelete.value.statusCode == 200)
-            #expect(await server.sessionCountForTesting() == 0)
-        }
-    }
-
-    @Test func deleteOwnedSessionCloseCompletesBeforeServerStopTeardown() async throws {
-        let backend = FakeCodexReviewBackend()
-        let store = CodexReviewStore.makeTestingStore(
-            backend: TestingCodexReviewStoreBackend(reviewBackend: backend),
-            idGenerator: .init(next: { "job-running" })
-        )
-
-        try await withHTTPServer(store: store) { server in
-            let endpoint = await server.url
-            let sessionID = try await initializeSession(endpoint: endpoint)
-            let review = Task { @MainActor in
-                try await store.startReview(
-                    sessionID: sessionID,
-                    request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-                )
-            }
-            try #require(await StoreSnapshotProbe(store: store).waitUntilRunAttempt(
-                "attempt-1",
-                jobID: "job-running"
-            ) != nil)
-            let deletion = Task {
-                try? await deleteSession(endpoint: endpoint, sessionID: sessionID)
-            }
-            try await backend.waitForInterruptReview(timeout: .seconds(2))
-            let receiptIdentity = await server.sessionCloseReceiptIdentityForTesting(sessionID: sessionID)
-            let storeReceipt = store.sessionCloseReceipts[sessionID]
-            let initialJoinCount = await server.sessionCloseJoinCountForTesting()
-            let stop = Task {
-                try await server.stop()
-            }
-            #expect(await server.waitForNetworkCloseWaiterRegistrationForTesting() == .registered)
-
-            #expect(receiptIdentity != nil)
-            #expect(await server.sessionCloseReceiptIdentityForTesting(sessionID: sessionID) == receiptIdentity)
-            #expect(storeReceipt != nil)
-            #expect(store.sessionCloseReceipts[sessionID] === storeReceipt)
-            #expect(await server.sessionCloseJoinCountForTesting() == initialJoinCount)
-            #expect(await server.eventLoopGroupShutdownCountForTesting() == 0)
-            await backend.yield(.cancelled(
-                "Cancellation requested because the MCP session closed."
-            ))
-
-            try await stop.value
-            _ = await deletion.value
-            let result = try await review.value
-            let interruptCount = await backend.recordedCommands().filter { command in
-                if case .interruptReviewAdmission = command {
-                    return true
-                }
-                return false
-            }.count
-
-            #expect(result.core.lifecycle.status == .cancelled)
-            #expect(interruptCount == 1)
-            #expect(store.sessionCloseReceipts[sessionID] == nil)
-            #expect(await server.sessionCountForTesting() == 0)
-        }
-    }
-
-    @Test func expiryAndServerStopJoinOneSemanticSessionClose() async throws {
-        let store = CodexReviewStore.makeTestingStore(
-            backend: TestingCodexReviewStoreBackend(reviewBackend: FakeCodexReviewBackend())
-        )
-
-        try await withHTTPServer(
-            store: store,
-            configuration: .init(port: 0, sessionTimeout: 1)
-        ) { server in
-            let sessionID = try await initializeSession(endpoint: await server.url)
-            try #require(await waitUntil(timeout: .seconds(2)) {
-                await server.sessionRequestLeaseCountForTesting(sessionID: sessionID) == 0
-            })
-            await server.holdNextSessionCloseCompletionForTesting()
-            let cleanup = Task {
-                await server.runSessionCleanupForTesting(now: .distantFuture)
-            }
-            _ = await server.waitUntilSessionCloseCompletionIsHeldForTesting()
-            let receiptIdentity = await server.sessionCloseReceiptIdentityForTesting(sessionID: sessionID)
-            let initialJoinCount = await server.sessionCloseJoinCountForTesting()
-            let stop = Task {
-                try await server.stop()
-            }
-            let didJoin = await waitUntil(timeout: .seconds(2)) {
-                await server.sessionCloseJoinCountForTesting() == initialJoinCount + 1
-            }
-
-            #expect(didJoin)
-            #expect(receiptIdentity != nil)
-            #expect(await server.sessionCloseReceiptIdentityForTesting(sessionID: sessionID) == receiptIdentity)
-            #expect(await server.eventLoopGroupShutdownCountForTesting() == 0)
-            await server.releaseSessionCloseCompletionForTesting()
-
-            await cleanup.value
-            try await stop.value
-            #expect(await server.sessionCountForTesting() == 0)
-            #expect(await server.eventLoopGroupShutdownCountForTesting() == 1)
-        }
-    }
-
-    @Test func cancelledDeleteCannotCancelCloseOwnerOrHideStopFailure() async throws {
-        let store = CodexReviewStore.makeTestingStore(
-            backend: TestingCodexReviewStoreBackend(reviewBackend: FakeCodexReviewBackend())
-        )
-        let server = CodexReviewMCPHTTPServer(
-            adapter: CodexReviewMCPServer(store: store),
-            configuration: .init(host: "127.0.0.1", port: 0)
-        )
-        try await server.start()
-        let endpoint = await server.url
-        let sessionID = try await initializeSession(endpoint: endpoint)
-        await server.holdNextSessionCloseCompletionForTesting()
-        let deletion = Task {
-            try await deleteSession(endpoint: endpoint, sessionID: sessionID)
-        }
-        _ = await server.waitUntilSessionCloseCompletionIsHeldForTesting()
-        let receiptIdentity = await server.sessionCloseReceiptIdentityForTesting(sessionID: sessionID)
-
-        deletion.cancel()
-        _ = await deletion.result
-        #expect(receiptIdentity != nil)
-        #expect(await server.sessionCloseReceiptIdentityForTesting(sessionID: sessionID) == receiptIdentity)
-        #expect(await server.sessionCountForTesting() == 1)
-        await server.injectNextListenerCloseFailureForTesting("injected close transport failure")
-        let initialJoinCount = await server.sessionCloseJoinCountForTesting()
-        let stop = Task {
-            await lifecycleError {
-                try await server.stop()
-            }
-        }
-        #expect(await server.waitForNetworkCloseWaiterRegistrationForTesting() == .registered)
-
-        #expect(await server.sessionCloseJoinCountForTesting() == initialJoinCount)
-        await server.releaseSessionCloseCompletionForTesting()
-        let stopError = await stop.value
-
-        #expect(stopError == .init(
-            first: .init(resource: .listener, message: "injected close transport failure")
-        ))
-        #expect(await server.sessionCountForTesting() == 0)
-        #expect(await server.eventLoopGroupShutdownCountForTesting() == 1)
-    }
-
     @Test func streamableHTTPListsAndReadsDiscoveryResources() async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
@@ -2681,10 +2077,10 @@ struct CodexReviewMCPHTTPServerTests {
         )
 
         try await withHTTPServer(store: store) { server in
-            let sessionID = try await initializeSession(endpoint: await server.url)
+            let key = UUID()
             let listed = try await postJSONRPC(
                 endpoint: await server.url,
-                sessionID: sessionID,
+                key: key,
                 body: [
                     "jsonrpc": "2.0",
                     "id": 2,
@@ -2696,7 +2092,7 @@ struct CodexReviewMCPHTTPServerTests {
 
             let read = try await postJSONRPC(
                 endpoint: await server.url,
-                sessionID: sessionID,
+                key: key,
                 body: [
                     "jsonrpc": "2.0",
                     "id": 3,
@@ -2718,10 +2114,10 @@ struct CodexReviewMCPHTTPServerTests {
         )
 
         try await withHTTPServer(store: store) { server in
-            let sessionID = try await initializeSession(endpoint: await server.url)
+            let key = UUID()
             let response = try await postJSONRPC(
                 endpoint: await server.url,
-                sessionID: sessionID,
+                key: key,
                 body: [
                     "jsonrpc": "2.0",
                     "id": 2,
@@ -2790,61 +2186,47 @@ struct CodexReviewMCPHTTPServerTests {
         }
     }
 
-    private func initializeSession(
-        endpoint: URL,
-        clientName: String = "CodexReviewKitTests"
-    ) async throws -> String {
-        let (_, response) = try await postJSONRPCResponse(
-            endpoint: endpoint,
-            sessionID: nil,
-            body: [
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": [
-                    "protocolVersion": "2025-11-25",
-                    "capabilities": [:],
-                    "clientInfo": [
-                        "name": clientName,
-                        "version": "0.0.0",
-                    ],
-                ],
-            ]
-        )
-        return try #require(response.value(forHTTPHeaderField: "MCP-Session-Id"))
-    }
-
     private func postJSONRPC(
         endpoint: URL,
-        sessionID: String?,
+        key: UUID?,
         body: [String: Any]
     ) async throws -> [String: Any] {
-        let (data, _) = try await postJSONRPCResponse(
-            endpoint: endpoint,
-            sessionID: sessionID,
-            body: body
-        )
-        return try decodeSSEJSON(from: data)
+        let data = try await postJSONRPCData(endpoint: endpoint, key: key, bodyData: makeJSONBody(body))
+        return try decodeJSON(from: data)
     }
 
-    private func makeJSONBody(_ body: [String: Any]) throws -> Data {
-        try JSONSerialization.data(withJSONObject: body)
+    private func makeJSONBody(_ body: [String: Any], progressToken: String? = nil) throws -> Data {
+        var request = body
+        var params = request["params"] as? [String: Any] ?? [:]
+        var meta: [String: Any] = [
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": [:] as [String: Any],
+        ]
+        meta["progressToken"] = progressToken
+        params["_meta"] = meta
+        request["params"] = params
+        return try JSONSerialization.data(withJSONObject: request)
     }
 
-    private func makeInitializeBody(id: Int) throws -> Data {
+    private func makeSubscriptionBody() throws -> Data {
         try makeJSONBody([
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "initialize",
-            "params": [
-                "protocolVersion": "2025-11-25",
-                "capabilities": [:],
-                "clientInfo": [
-                    "name": "CodexReviewKitTests",
-                    "version": "0.0.0",
-                ],
-            ],
+            "jsonrpc": "2.0", "id": 1, "method": "subscriptions/listen",
+            "params": ["notifications": ["toolsListChanged": true]],
         ])
+    }
+
+    private nonisolated func mcpHeaders(for body: Data?, key: UUID?) -> [String: String] {
+        let object = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let params = object?["params"] as? [String: Any]
+        var headers = [
+            "MCP-Protocol-Version": "2026-07-28",
+            "Mcp-Method": object?["method"] as? String ?? "tools/list",
+        ]
+        headers["Mcp-Name"] = (params?["name"] ?? params?["uri"]) as? String
+        if let key {
+            headers["Authorization"] = "Bearer \(key.uuidString)"
+        }
+        return headers
     }
 
     private func makeToolsListBody(id: Int) throws -> Data {
@@ -2872,9 +2254,8 @@ struct CodexReviewMCPHTTPServerTests {
 
     private func rawHTTPRequest(
         endpoint: URL,
-        method: String = "POST",
         version: String = "HTTP/1.1",
-        sessionID: String?,
+        key: UUID?,
         headers: [(String, String)] = [],
         body: Data? = nil
     ) throws -> Data {
@@ -2883,13 +2264,11 @@ struct CodexReviewMCPHTTPServerTests {
         let port = try #require(components.port)
         var requestHeaders: [(String, String)] = [
             ("Host", "\(host):\(port)"),
+            ("Content-Type", "application/json"),
+            ("Accept", "text/event-stream, application/json"),
         ]
-        if method == "POST" {
-            requestHeaders.append(("Content-Type", "application/json"))
-            requestHeaders.append(("Accept", "text/event-stream, application/json"))
-        }
-        if let sessionID {
-            requestHeaders.append(("MCP-Session-Id", sessionID))
+        for (name, value) in mcpHeaders(for: body, key: key) where !headers.contains(where: { $0.0 == name }) {
+            requestHeaders.append((name, value))
         }
         requestHeaders.append(contentsOf: headers)
         let hasFramingHeader = requestHeaders.contains { name, _ in
@@ -2904,7 +2283,7 @@ struct CodexReviewMCPHTTPServerTests {
             .map { "\($0.0): \($0.1)\r\n" }
             .joined()
         var request = Data(
-            "\(method) \(endpoint.path) \(version)\r\n\(serializedHeaders)\r\n".utf8
+            "POST \(endpoint.path) \(version)\r\n\(serializedHeaders)\r\n".utf8
         )
         if let body {
             request.append(body)
@@ -2919,7 +2298,7 @@ struct CodexReviewMCPHTTPServerTests {
 
     private nonisolated func postJSONRPCData(
         endpoint: URL,
-        sessionID: String?,
+        key: UUID?,
         bodyData: Data,
         headers: [String: String] = [:],
         timeoutInterval: TimeInterval? = nil,
@@ -2929,8 +2308,8 @@ struct CodexReviewMCPHTTPServerTests {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
-        if let sessionID {
-            request.setValue(sessionID, forHTTPHeaderField: "MCP-Session-Id")
+        for (name, value) in mcpHeaders(for: bodyData, key: key) {
+            request.setValue(value, forHTTPHeaderField: name)
         }
         for (name, value) in headers {
             request.setValue(value, forHTTPHeaderField: name)
@@ -2942,129 +2321,12 @@ struct CodexReviewMCPHTTPServerTests {
         let (data, response) = try await URLSession.shared.data(for: request)
         let httpResponse = try #require(response as? HTTPURLResponse)
         #expect(httpResponse.statusCode == expectedStatusCode)
+        #expect(httpResponse.value(forHTTPHeaderField: "MCP-Session-Id") == nil)
         return data
     }
 
-    private nonisolated func openAndCloseRawEventStream(endpoint: URL, sessionID: String) async throws {
-        try await Task.detached {
-            let components = try #require(URLComponents(url: endpoint, resolvingAgainstBaseURL: false))
-            let host = try #require(components.host)
-            let port = try #require(components.port)
-            let descriptor = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-            guard descriptor >= 0 else {
-                throw currentPOSIXError()
-            }
-            defer {
-                Darwin.close(descriptor)
-            }
-
-            var address = sockaddr_in()
-            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            address.sin_family = sa_family_t(AF_INET)
-            address.sin_port = in_port_t(port).bigEndian
-            guard inet_pton(AF_INET, host, &address.sin_addr) == 1 else {
-                throw testError("Unable to resolve IPv4 loopback host \(host)")
-            }
-            let connected = withUnsafePointer(to: &address) { pointer in
-                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
-            }
-            guard connected == 0 else {
-                throw currentPOSIXError()
-            }
-
-            let request = """
-            GET \(endpoint.path) HTTP/1.1\r
-            Host: \(host):\(port)\r
-            Accept: text/event-stream, application/json\r
-            MCP-Session-Id: \(sessionID)\r
-            Connection: close\r
-            \r
-
-            """
-            let bytes = Array(request.utf8)
-            try bytes.withUnsafeBytes { rawBuffer in
-                guard let baseAddress = rawBuffer.baseAddress else {
-                    throw testError("Empty HTTP request")
-                }
-                var sent = 0
-                while sent < rawBuffer.count {
-                    let count = Darwin.send(
-                        descriptor,
-                        baseAddress.advanced(by: sent),
-                        rawBuffer.count - sent,
-                        0
-                    )
-                    guard count > 0 else {
-                        throw currentPOSIXError()
-                    }
-                    sent += count
-                }
-            }
-
-            var response = Data()
-            var buffer = [UInt8](repeating: 0, count: 1024)
-            while String(decoding: response, as: UTF8.self).contains("\r\n\r\n") == false {
-                let count = Darwin.recv(descriptor, &buffer, buffer.count, 0)
-                guard count > 0 else {
-                    throw currentPOSIXError()
-                }
-                response.append(contentsOf: buffer.prefix(count))
-                guard response.count < 8192 else {
-                    throw testError("HTTP response headers did not terminate")
-                }
-            }
-
-            let responseText = String(decoding: response, as: UTF8.self)
-            guard responseText.contains(" 200 ") else {
-                throw testError("Unexpected HTTP response: \(responseText)")
-            }
-            Darwin.shutdown(descriptor, SHUT_RDWR)
-        }.value
-    }
-
-    private func postJSONRPCResponse(
-        endpoint: URL,
-        sessionID: String?,
-        body: [String: Any]
-    ) async throws -> (Data, HTTPURLResponse) {
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
-        if let sessionID {
-            request.setValue(sessionID, forHTTPHeaderField: "MCP-Session-Id")
-        }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let httpResponse = try #require(response as? HTTPURLResponse)
-        #expect(httpResponse.statusCode == 200)
-        return (data, httpResponse)
-    }
-
-    private nonisolated func deleteSession(endpoint: URL, sessionID: String) async throws -> HTTPURLResponse {
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "DELETE"
-        request.setValue(sessionID, forHTTPHeaderField: "MCP-Session-Id")
-        let (_, response) = try await URLSession.shared.data(for: request)
-        return try #require(response as? HTTPURLResponse)
-    }
-
-    private func decodeSSEJSON(from data: Data) throws -> [String: Any] {
-        let text = String(decoding: data, as: UTF8.self)
-        let payload = try #require(text
-            .split(separator: "\n")
-            .compactMap { line -> String? in
-                guard line.hasPrefix("data: ") else {
-                    return nil
-                }
-                let value = line.dropFirst("data: ".count)
-                return value.isEmpty ? nil : String(value)
-            }
-            .last)
-        let jsonData = Data(payload.utf8)
-        return try #require(JSONSerialization.jsonObject(with: jsonData) as? [String: Any])
+    private func decodeJSON(from data: Data) throws -> [String: Any] {
+        try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
     private func waitUntil(
@@ -3256,6 +2518,12 @@ private final class RawHTTPConnection: @unchecked Sendable {
         if shouldClose {
             Darwin.shutdown(descriptor, SHUT_RDWR)
             Darwin.close(descriptor)
+        }
+    }
+
+    func finishSending() throws {
+        guard Darwin.shutdown(descriptor, SHUT_WR) == 0 else {
+            throw currentPOSIXError()
         }
     }
 

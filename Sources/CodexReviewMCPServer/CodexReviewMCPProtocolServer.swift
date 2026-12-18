@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import MCP
 import OSLog
@@ -5,120 +6,85 @@ import CodexReview
 
 private let protocolServerLogger = Logger(subsystem: "CodexReviewKit", category: "mcp-protocol")
 
-@MainActor
-package func makeMCPProtocolServer(
-    adapter: CodexReviewMCPServer,
-    defaultSessionID: String,
-    boundedReviewWaitDuration: Duration = .seconds(540),
-    networkResources: MCPHTTPNetworkResourceOwner
-) async -> Server {
-    let server = Server(
-        name: "codex_review",
-        version: "0.1.0",
-        capabilities: .init(
-            resources: .init(listChanged: true),
-            tools: .init(listChanged: true)
+extension CodexReviewMCP {
+    package static func ownerID(for key: UUID) -> String {
+        Data(SHA256.hash(data: Data(key.uuidString.utf8))).base64EncodedString()
+    }
+
+    private static func ownerID(for request: HTTPRequest?) throws -> String {
+        let credentials = request?.value(forHeader: HTTPHeaderName.authorization)?.split(separator: " ")
+        guard let credentials, credentials.count == 2,
+              credentials[0].lowercased() == "bearer",
+              let key = UUID(uuidString: String(credentials[1])) else {
+            throw MCPProtocolServerError.invalidArgument(
+                "Configure a unique review key with Authorization: Bearer <UUID>."
+            )
+        }
+        return ownerID(for: key)
+    }
+
+    @MainActor
+    static func makeServer(
+        adapter: CodexReviewMCPServer,
+        boundedReviewWaitDuration: Duration,
+        networkResources: MCPHTTPNetworkResourceOwner
+    ) async -> Server {
+        let server = Server(
+            name: "codex_review",
+            version: "0.1.0",
+            configuration: .init(protocolVersions: Version.stateless)
         )
-    )
 
-    await server.withMethodHandler(ListTools.self, handler: ownedMCPDomainHandler(
-        networkResources: networkResources,
-        sessionID: defaultSessionID
-    ) { _ in
-        let tools = await adapter.tools.map { descriptor in
-            Tool(
-                name: descriptor.name.rawValue,
-                description: descriptor.description,
-                inputSchema: schema(for: descriptor.name)
+        for name in Tool.allCases {
+            let tool = MCP.Tool(
+                name: name.rawValue,
+                description: name.description,
+                inputSchema: schema(for: name)
             )
+            await server.addTool(tool) { [weak networkResources] arguments, context in
+                guard let networkResources else { throw CancellationError() }
+                let request = try toolRequest(
+                    tool: name,
+                    arguments: arguments,
+                    sessionID: ownerID(for: context.httpRequest),
+                    boundedReviewWaitDuration: boundedReviewWaitDuration
+                )
+                return try await performMCPDomainWork(
+                    networkResources: networkResources,
+                    httpRequest: context.httpRequest
+                ) { inputClosed in
+                    if name == .reviewStart || name == .reviewAwait {
+                        try await context.reportProgress(0, message: "Waiting for review results.")
+                    }
+                    return toolResult(try await adapter.handle(request, endWait: inputClosed))
+                }
+            }
         }
-        return .init(tools: tools)
-    })
 
-    await server.withMethodHandler(CallTool.self, handler: ownedMCPDomainHandler(
-        networkResources: networkResources,
-        sessionID: defaultSessionID
-    ) { params in
-        guard let tool = CodexReviewMCP.Tool.Name(rawValue: params.name) else {
-            return .init(
-                content: [.text(text: "Unknown tool: \(params.name)", annotations: nil, _meta: nil)],
-                isError: true
-            )
+        for help in helpResources {
+            await server.addResource(help.resource) { _ in
+                .init(contents: [.text(help.content, uri: help.uri, mimeType: "text/markdown")])
+            }
         }
-
-        do {
-            let request = try toolRequest(
-                tool: tool,
-                arguments: params.arguments ?? [:],
-                defaultSessionID: defaultSessionID,
-                boundedReviewWaitDuration: boundedReviewWaitDuration
-            )
-            let response = try await adapter.handle(request)
-            return try toolResult(response)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            return .init(
-                content: [.text(text: error.localizedDescription, annotations: nil, _meta: nil)],
-                isError: true
-            )
+        await server.setHandler(for: ListResourceTemplates.self) { _, _ in
+            .init(templates: helpResourceTemplates)
         }
-    })
-
-    await server.withMethodHandler(ListResources.self, handler: ownedMCPDomainHandler(
-        networkResources: networkResources,
-        sessionID: defaultSessionID
-    ) { _ in
-        .init(resources: helpResources.map(\.resource))
-    })
-
-    await server.withMethodHandler(ReadResource.self, handler: ownedMCPDomainHandler(
-        networkResources: networkResources,
-        sessionID: defaultSessionID
-    ) { params in
-        let content = helpResources.first { $0.uri == params.uri }?.content
-            ?? "Resource not found: \(params.uri)"
-        return .init(contents: [.text(content, uri: params.uri, mimeType: "text/markdown")])
-    })
-
-    await server.withMethodHandler(ListResourceTemplates.self, handler: ownedMCPDomainHandler(
-        networkResources: networkResources,
-        sessionID: defaultSessionID
-    ) { _ in
-        .init(templates: helpResourceTemplates)
-    })
-
-    return server
-}
-
-private func ownedMCPDomainHandler<Parameters: Sendable, Result: Sendable>(
-    networkResources: MCPHTTPNetworkResourceOwner,
-    sessionID: String,
-    handler: @escaping @Sendable (Parameters) async throws -> Result
-) -> @Sendable (Parameters) async throws -> Result {
-    { [weak networkResources] parameters in
-        guard let networkResources else { throw CancellationError() }
-        return try await performMCPDomainWork(
-            networkResources: networkResources,
-            sessionID: sessionID,
-            httpContext: Server.currentHandlerContext?.httpContext
-        ) { try await handler(parameters) }
+        return server
     }
 }
 
 package func performMCPDomainWork<Success: Sendable>(
     networkResources: MCPHTTPNetworkResourceOwner,
-    sessionID: String,
-    httpContext: HTTPRequest?,
-    operation: @escaping @Sendable () async throws -> Success
+    httpRequest: HTTPRequest?,
+    operation: @escaping @Sendable (AsyncStream<Void>) async throws -> Success
 ) async throws -> Success {
-    guard let encodedToken = httpContext?.header(
-        MCPHTTPNetworkResourceOwner.operationTokenHeaderName
-    ), let token = MCPHTTPNetworkResourceOwner.OperationToken(headerValue: encodedToken),
-       let requestOperation = networkResources.resolve(token, sessionID: sessionID) else {
+    guard let encodedToken = httpRequest?.value(forHeader: MCPHTTPNetworkResourceOwner.operationTokenHeaderName),
+          let token = MCPHTTPNetworkResourceOwner.OperationToken(headerValue: encodedToken),
+          let requestOperation = networkResources.resolve(token) else {
         return try unavailableMCPDomainWork(networkResources)
     }
-    guard let task = requestOperation.startDomainWork(operation) else {
+    let inputClosed = requestOperation.inputClosed
+    guard let task = requestOperation.startDomainWork({ try await operation(inputClosed) }) else {
         throw CancellationError()
     }
     return try await withTaskCancellationHandler {
@@ -147,13 +113,12 @@ private func unavailableMCPDomainWork<Success>(
     }
 }
 
-private func schema(for tool: CodexReviewMCP.Tool.Name) -> Value {
+private func schema(for tool: CodexReviewMCP.Tool) -> Value {
     switch tool {
     case .reviewStart:
         .object([
             "type": .string("object"),
             "properties": .object([
-                "sessionID": .object(["type": .string("string")]),
                 "cwd": .object(["type": .string("string")]),
                 "target": .object([
                     "type": .string("object"),
@@ -173,21 +138,14 @@ private func schema(for tool: CodexReviewMCP.Tool.Name) -> Value {
         .object([
             "type": .string("object"),
             "properties": .object([
-                "sessionID": .object(["type": .string("string")]),
-                "jobID": .object(["type": .string("string")]),
                 "jobId": .object(["type": .string("string")]),
             ]),
-            "anyOf": .array([
-                .object(["required": .array([.string("jobId")])]),
-                .object(["required": .array([.string("jobID")])]),
-            ]),
+            "required": .array([.string("jobId")]),
         ])
     case .reviewRead:
         .object([
             "type": .string("object"),
             "properties": .object([
-                "sessionID": .object(["type": .string("string")]),
-                "jobID": .object(["type": .string("string")]),
                 "jobId": .object(["type": .string("string")]),
                 "logOffset": .object([
                     "type": .string("integer"),
@@ -206,12 +164,12 @@ private func schema(for tool: CodexReviewMCP.Tool.Name) -> Value {
                     ]),
                 ]),
             ]),
+            "required": .array([.string("jobId")]),
         ])
     case .reviewList:
         .object([
             "type": .string("object"),
             "properties": .object([
-                "sessionID": .object(["type": .string("string")]),
                 "cwd": .object(["type": .string("string")]),
                 "statuses": .object(["type": .string("array")]),
                 "limit": .object(["type": .string("integer")]),
@@ -220,9 +178,8 @@ private func schema(for tool: CodexReviewMCP.Tool.Name) -> Value {
     case .reviewCancel:
         .object([
             "type": .string("object"),
+            "additionalProperties": .bool(false),
             "properties": .object([
-                "sessionID": .object(["type": .string("string")]),
-                "jobID": .object(["type": .string("string")]),
                 "jobId": .object(["type": .string("string")]),
                 "cwd": .object(["type": .string("string")]),
                 "statuses": .object(["type": .string("array")]),
@@ -233,52 +190,52 @@ private func schema(for tool: CodexReviewMCP.Tool.Name) -> Value {
 }
 
 private func toolRequest(
-    tool: CodexReviewMCP.Tool.Name,
+    tool: CodexReviewMCP.Tool,
     arguments: [String: Value],
-    defaultSessionID: String?,
+    sessionID: String,
     boundedReviewWaitDuration: Duration
-) throws -> CodexReviewMCP.Tool.Request {
+) throws -> CodexReviewMCP.Request {
     switch tool {
     case .reviewStart:
         let cwd = try requiredString("cwd", in: arguments)
         let target = try reviewTarget(from: requiredObject("target", in: arguments))
         return .reviewStart(
-            sessionID: sessionID(in: arguments, defaultSessionID: defaultSessionID) ?? "default",
+            sessionID: sessionID,
             request: .init(cwd: cwd, target: target),
             waitTimeout: boundedReviewWaitDuration
         )
     case .reviewAwait:
         return .reviewAwait(
-            sessionID: sessionID(in: arguments, defaultSessionID: defaultSessionID),
-            jobID: try requiredJobID(in: arguments),
+            sessionID: sessionID,
+            jobID: try requiredString("jobId", in: arguments),
             waitTimeout: boundedReviewWaitDuration
         )
     case .reviewRead:
         return .reviewRead(
-            sessionID: sessionID(in: arguments, defaultSessionID: defaultSessionID),
-            jobID: try requiredJobID(in: arguments),
+            sessionID: sessionID,
+            jobID: try requiredString("jobId", in: arguments),
             logFilter: try reviewLogFilter(in: arguments),
             logPage: try reviewLogPageRequest(in: arguments)
         )
     case .reviewList:
         return .reviewList(
-            sessionID: sessionID(in: arguments, defaultSessionID: defaultSessionID),
+            sessionID: sessionID,
             cwd: arguments["cwd"]?.stringValue,
             statuses: try statuses(from: arguments["statuses"]),
             limit: arguments["limit"]?.intValue
         )
     case .reviewCancel:
-        let jobID = optionalJobID(in: arguments)
-        let sessionID = sessionID(
-            in: arguments,
-            defaultSessionID: defaultSessionID,
-            fallback: jobID == nil ? "default" : nil
-        )
+        let fields: Set<String> = ["jobId", "cwd", "statuses", "reason"]
+        guard arguments.keys.allSatisfy(fields.contains) else {
+            throw MCPProtocolServerError.invalidArgument("Use jobId, cwd, statuses or reason for review_cancel.")
+        }
+        let jobID = arguments["jobId"] == nil ? nil : try requiredString("jobId", in: arguments)
+        let cwd = arguments["cwd"] == nil ? nil : try requiredString("cwd", in: arguments)
         return .reviewCancel(
             sessionID: sessionID,
             selector: .init(
                 jobID: jobID,
-                cwd: arguments["cwd"]?.stringValue,
+                cwd: cwd,
                 statuses: try statuses(from: arguments["statuses"])
             ),
             reason: .mcpClient(message: arguments["reason"]?.stringValue ?? "Cancellation requested.")
@@ -286,15 +243,7 @@ private func toolRequest(
     }
 }
 
-private func sessionID(
-    in arguments: [String: Value],
-    defaultSessionID: String?,
-    fallback: String? = nil
-) -> String? {
-    defaultSessionID ?? arguments["sessionID"]?.stringValue ?? fallback
-}
-
-private func toolResult(_ response: CodexReviewMCP.Tool.Response) throws -> CallTool.Result {
+private func toolResult(_ response: CodexReviewMCP.Response) -> CallTool.Result {
     let value: Value
     let text: String
     let isError: Bool
@@ -316,22 +265,11 @@ private func toolResult(_ response: CodexReviewMCP.Tool.Response) throws -> Call
         text = result.textContent()
         isError = false
     }
-    return try .init(
-        content: [.text(text: text, annotations: nil, _meta: nil)],
+    return .init(
+        content: [.text(text)],
         structuredContent: value,
         isError: isError
     )
-}
-
-private func optionalJobID(in arguments: [String: Value]) -> String? {
-    arguments["jobID"]?.stringValue?.nilIfEmpty ?? arguments["jobId"]?.stringValue?.nilIfEmpty
-}
-
-private func requiredJobID(in arguments: [String: Value]) throws -> String {
-    guard let jobID = optionalJobID(in: arguments) else {
-        throw MCPProtocolServerError.missingArgument("jobID/jobId")
-    }
-    return jobID
 }
 
 private func reviewLogFilter(in arguments: [String: Value]) throws -> CodexReviewAPI.Log.Filter {
@@ -567,7 +505,7 @@ private extension CodexReviewAPI.Job.Snapshot {
         var object = fields
         if !core.isTerminal {
             object["nextAction"] = .object([
-                "tool": .string(CodexReviewMCP.Tool.Name.reviewAwait.rawValue),
+                "tool": .string(CodexReviewMCP.Tool.reviewAwait.rawValue),
                 "jobId": .string(jobID),
             ])
         }

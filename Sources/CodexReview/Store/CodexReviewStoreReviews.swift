@@ -25,7 +25,8 @@ extension CodexReviewStore {
     package func startReview(
         sessionID: String,
         request: CodexReviewAPI.Start.Request,
-        waitTimeout: Duration? = nil
+        waitTimeout: Duration? = nil,
+        endWait: AsyncStream<Void>? = nil
     ) async throws -> CodexReviewAPI.Job.Snapshot {
         await loadReviewHistoryIfNeeded()
         try requireReviewHistoryAvailable()
@@ -36,6 +37,7 @@ extension CodexReviewStore {
                 sessionID: sessionID,
                 request: request,
                 waitTimeout: waitTimeout,
+                endWait: endWait,
                 workAdmission: workAdmission
             )
         }
@@ -45,6 +47,7 @@ extension CodexReviewStore {
         sessionID: String,
         request: CodexReviewAPI.Start.Request,
         waitTimeout: Duration?,
+        endWait: AsyncStream<Void>?,
         workAdmission: ReviewStoreWorkRegistry.Admission
     ) async throws -> CodexReviewAPI.Job.Snapshot {
         let accepted = try await beginReview(
@@ -57,7 +60,7 @@ extension CodexReviewStore {
         defer {
             releaseHistoryResultLease(historyResultLease)
         }
-        await waitForReviewTerminal(jobID: jobID, timeout: waitTimeout)
+        await waitForReviewTerminal(jobID: jobID, timeout: waitTimeout, endWait: endWait)
         if waitTimeout == nil {
             if Task.isCancelled, storeWorkRegistry.accepts(workAdmission) {
                 _ = try await performCancelReview(
@@ -78,14 +81,15 @@ extension CodexReviewStore {
     package func awaitReview(
         sessionID: String?,
         jobID: String,
-        timeout: Duration? = nil
+        timeout: Duration? = nil,
+        endWait: AsyncStream<Void>? = nil
     ) async throws -> CodexReviewAPI.Job.Snapshot {
         _ = try job(jobID: jobID, sessionID: sessionID)
         let historyResultLease = acquireHistoryResultLease(jobID: jobID)
         defer {
             releaseHistoryResultLease(historyResultLease)
         }
-        await waitForReviewTerminal(jobID: jobID, timeout: timeout)
+        await waitForReviewTerminal(jobID: jobID, timeout: timeout, endWait: endWait)
         return try snapshot(of: job(jobID: jobID, sessionID: sessionID))
     }
 
@@ -2059,7 +2063,7 @@ extension CodexReviewStore {
         resumeReviewWaiters(for: job.id)
     }
 
-    private func waitForReviewTerminal(jobID: String, timeout: Duration?) async {
+    private func waitForReviewTerminal(jobID: String, timeout: Duration?, endWait: AsyncStream<Void>? = nil) async {
         guard isReviewResultReady(jobID: jobID) == false else {
             return
         }
@@ -2077,6 +2081,16 @@ extension CodexReviewStore {
             }
         }
 
+        let earlyReturn = endWait.flatMap { signal in
+            startRegisteredStoreWork(kind: .reviewWaiter(jobID: jobID)) { store in
+                var iterator = signal.makeAsyncIterator()
+                _ = await iterator.next()
+                if !Task.isCancelled {
+                    store.resumeReviewWaiter(jobID: jobID, waiterID: waiterID)
+                }
+            }
+        }
+        defer { earlyReturn?.cancel() }
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 if isReviewResultReady(jobID: jobID) {

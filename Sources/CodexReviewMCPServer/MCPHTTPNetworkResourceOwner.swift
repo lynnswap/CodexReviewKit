@@ -192,20 +192,6 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
             case acknowledged
         }
 
-        private enum SessionDomainPhase {
-            case unbound
-            case accepting(String)
-
-            func belongs(to sessionID: String) -> Bool {
-                switch self {
-                case .unbound:
-                    false
-                case .accepting(let ownedSessionID):
-                    ownedSessionID == sessionID
-                }
-            }
-        }
-
         private struct DomainWorkState {
             var cancellation: (@Sendable () -> Void)?
             var cancellationWasRequested = false
@@ -227,9 +213,9 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
         private var startWasRequested = false
         private var startWaiter: CheckedContinuation<Bool, Never>?
         private var domainWork: [UUID: DomainWorkState] = [:]
-        private var sessionDomainPhase: SessionDomainPhase = .unbound
-        private var closeWaiters: [CheckedContinuation<TerminalCause?, Never>] = []
-        private var terminalCauseWaiters: [CheckedContinuation<TerminalCause?, Never>] = []
+        private let inputClosure = AsyncStream<Void>.makeStream()
+
+        var inputClosed: AsyncStream<Void> { inputClosure.stream }
 
         fileprivate init(admissionOrdinal: UInt64, connection: Connection) {
             let id = UUID()
@@ -246,6 +232,9 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
         }
 
         fileprivate func beginDraining(_ cause: TerminalCause) {
+            if cause == .peerClosed {
+                inputClosure.continuation.finish()
+            }
             beginDestructiveClose(cause, preservingFiniteResponse: true)
         }
 
@@ -259,7 +248,6 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
         ) {
             var cancellations: [@Sendable () -> Void] = []
             var waiters: [CheckedContinuation<Bool, Never>] = []
-            var terminalCauseWaiters: [CheckedContinuation<TerminalCause?, Never>] = []
             lock.lock()
             if preservingFiniteResponse, shutdownDisposition == .finiteResponse {
                 lock.unlock()
@@ -277,8 +265,6 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
             }
             if terminalCause == nil, responseEnd != .acknowledged {
                 terminalCause = cause
-                terminalCauseWaiters = self.terminalCauseWaiters
-                self.terminalCauseWaiters.removeAll(keepingCapacity: false)
                 responseEnd = .closed
                 switch workState {
                 case .installed(let cancel), .running(let cancel):
@@ -292,7 +278,6 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
             lock.unlock()
             cancellations.forEach { $0() }
             waiters.forEach { $0.resume(returning: false) }
-            terminalCauseWaiters.forEach { $0.resume(returning: cause) }
             finishIfPossible()
         }
 
@@ -316,14 +301,6 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
             return true
         }
 
-        package var ownsFiniteResponse: Bool {
-            lock.withLock {
-                shutdownDisposition == .finiteResponse
-                    && terminalCause == nil
-                    && didClose == false
-            }
-        }
-
         package func startDomainWork<Success: Sendable>(
             _ work: @escaping @Sendable () async throws -> Success
         ) -> Task<Success, any Error>? {
@@ -331,34 +308,12 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
             return connection.startDomainWork(for: self, work)
         }
 
-        package func bindSession(_ sessionID: String) -> Bool {
-            guard let connection else { return false }
-            return connection.bindSession(sessionID, to: self)
-        }
-
-        package func withActiveSessionRequest(
-            for sessionID: String,
-            _ body: () -> Void
-        ) -> Bool {
-            guard let connection else { return false }
-            return connection.withActiveSessionRequest(
-                for: self,
-                sessionID: sessionID,
-                body
-            )
-        }
-
-        package var resourceOwner: MCPHTTPNetworkResourceOwner? {
-            connection?.resourceOwner
-        }
-
         fileprivate func startDomainWorkWhilePermitted<Success: Sendable>(
             requiresFiniteResponse: Bool,
             _ work: @escaping @Sendable () async throws -> Success
         ) -> Task<Success, any Error>? {
             lock.lock()
-            guard case .accepting = sessionDomainPhase,
-                  requiresFiniteResponse == false || shutdownDisposition == .finiteResponse,
+            guard requiresFiniteResponse == false || shutdownDisposition == .finiteResponse,
                   terminalCause == nil,
                   didClose == false else {
                 lock.unlock()
@@ -379,42 +334,6 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
             return task
         }
 
-        fileprivate func bindSessionWhilePermitted(
-            _ sessionID: String,
-            requiresFiniteResponse: Bool
-        ) -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            guard requiresFiniteResponse == false || shutdownDisposition == .finiteResponse,
-                  terminalCause == nil,
-                  didClose == false else { return false }
-            switch sessionDomainPhase {
-            case .unbound:
-                sessionDomainPhase = .accepting(sessionID)
-                return true
-            case .accepting(let ownedSessionID):
-                return ownedSessionID == sessionID
-            }
-        }
-
-        fileprivate func performWhileSessionAdmissionIsPermitted(
-            sessionID: String,
-            requiresFiniteResponse: Bool,
-            _ body: () -> Void
-        ) -> Bool {
-            lock.lock()
-            guard case .accepting(let ownedSessionID) = sessionDomainPhase,
-                  ownedSessionID == sessionID,
-                  requiresFiniteResponse == false || shutdownDisposition == .finiteResponse,
-                  terminalCause == nil,
-                  didClose == false else {
-                lock.unlock()
-                return false
-            }
-            body()
-            lock.unlock()
-            return true
-        }
         package func beginResponse() -> Bool {
             lock.lock()
             guard terminalCause == nil,
@@ -437,36 +356,6 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
             responseEnd = .acknowledged
             lock.unlock()
             finishIfPossible()
-        }
-
-        package func waitUntilClosed() async -> TerminalCause? {
-            await withCheckedContinuation { continuation in
-                lock.lock()
-                if didClose {
-                    let cause = terminalCause
-                    lock.unlock()
-                    continuation.resume(returning: cause)
-                } else {
-                    closeWaiters.append(continuation)
-                    lock.unlock()
-                }
-            }
-        }
-
-        fileprivate func waitUntilTerminalCause() async -> TerminalCause? {
-            await withCheckedContinuation { continuation in
-                lock.lock()
-                if let terminalCause {
-                    lock.unlock()
-                    continuation.resume(returning: terminalCause)
-                } else if didClose {
-                    lock.unlock()
-                    continuation.resume(returning: nil)
-                } else {
-                    terminalCauseWaiters.append(continuation)
-                    lock.unlock()
-                }
-            }
         }
 
         fileprivate func install(task: Task<Void, Never>, leaseID: UUID) {
@@ -600,13 +489,6 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
             finishIfPossible()
         }
 
-        fileprivate func belongs(to sessionID: String) -> Bool {
-            lock.lock()
-            let result = sessionDomainPhase.belongs(to: sessionID)
-            lock.unlock()
-            return result
-        }
-
         fileprivate func snapshot() -> RequestSnapshot {
             lock.lock()
             let phase: RequestWorkPhase
@@ -636,9 +518,6 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
         }
 
         private func finishIfPossible() {
-            let waiters: [CheckedContinuation<TerminalCause?, Never>]
-            let terminalCauseWaiters: [CheckedContinuation<TerminalCause?, Never>]
-            let cause: TerminalCause?
             lock.lock()
             guard didClose == false,
                   case .acknowledged = workState,
@@ -648,18 +527,7 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
                 return
             }
             didClose = true
-            cause = terminalCause
-            waiters = closeWaiters
-            closeWaiters.removeAll(keepingCapacity: false)
-            terminalCauseWaiters = self.terminalCauseWaiters
-            self.terminalCauseWaiters.removeAll(keepingCapacity: false)
             lock.unlock()
-            for waiter in waiters {
-                waiter.resume(returning: cause)
-            }
-            for waiter in terminalCauseWaiters {
-                waiter.resume(returning: cause)
-            }
             connection?.requestDidClose(self)
         }
     }
@@ -728,6 +596,10 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
             return .init(operation: operation, lease: lease)
         }
 
+        package func inputClosed() {
+            beginDraining(.peerClosed)
+        }
+
         package func peerClosed() {
             beginDestructiveClose(.peerClosed, signalResourceClose: false)
         }
@@ -770,8 +642,6 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
             guard let owner else { return nil }
             return owner.startDomainWork(on: self, for: operation, work)
         }
-
-        fileprivate var resourceOwner: MCPHTTPNetworkResourceOwner? { owner }
 
         fileprivate func promoteToFiniteResponse(_ operation: RequestOperation) -> Bool {
             guard let owner else { return false }
@@ -828,87 +698,6 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
             return task
         }
 
-        fileprivate func bindSession(
-            _ sessionID: String,
-            to operation: RequestOperation
-        ) -> Bool {
-            guard let owner else { return false }
-            return owner.bindSession(sessionID, on: self, to: operation)
-        }
-
-        fileprivate func withActiveSessionRequest(
-            for operation: RequestOperation,
-            sessionID: String,
-            _ body: () -> Void
-        ) -> Bool {
-            guard let owner else { return false }
-            return owner.withActiveSessionRequest(
-                on: self,
-                for: operation,
-                sessionID: sessionID,
-                body
-            )
-        }
-
-        fileprivate func bindSessionWhileGenerationPermits(
-            _ sessionID: String,
-            to operation: RequestOperation,
-            requiresFiniteResponse: Bool
-        ) -> Bool {
-            lock.lock()
-            let connectionRequiresFiniteResponse: Bool
-            switch phase {
-            case .accepting, .finalRequestAdmitted:
-                connectionRequiresFiniteResponse = false
-            case .admissionClosed, .draining:
-                connectionRequiresFiniteResponse = true
-            case .closing, .closed:
-                lock.unlock()
-                return false
-            }
-            guard let ownedOperation = requests[operation.id],
-                  ownedOperation === operation else {
-                lock.unlock()
-                return false
-            }
-            let didBind = operation.bindSessionWhilePermitted(
-                sessionID,
-                requiresFiniteResponse: requiresFiniteResponse || connectionRequiresFiniteResponse
-            )
-            lock.unlock()
-            return didBind
-        }
-
-        fileprivate func performWhileGenerationPermits(
-            for operation: RequestOperation,
-            sessionID: String,
-            requiresFiniteResponse: Bool,
-            _ body: () -> Void
-        ) -> Bool {
-            lock.lock()
-            let connectionRequiresFiniteResponse: Bool
-            switch phase {
-            case .accepting, .finalRequestAdmitted:
-                connectionRequiresFiniteResponse = false
-            case .admissionClosed, .draining:
-                connectionRequiresFiniteResponse = true
-            case .closing, .closed:
-                lock.unlock()
-                return false
-            }
-            guard let ownedOperation = requests[operation.id],
-                  ownedOperation === operation else {
-                lock.unlock()
-                return false
-            }
-            let didPerform = operation.performWhileSessionAdmissionIsPermitted(
-                sessionID: sessionID,
-                requiresFiniteResponse: requiresFiniteResponse || connectionRequiresFiniteResponse,
-                body
-            )
-            lock.unlock()
-            return didPerform
-        }
         package func closeAdmission() {
             lock.lock()
             if phase == .accepting || phase == .finalRequestAdmitted {
@@ -963,6 +752,8 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
             switch phase {
             case .accepting, .finalRequestAdmitted, .admissionClosed:
                 phase = .draining(cause)
+                requests = Array(self.requests.values)
+            case .draining(.serverStop) where cause == .peerClosed:
                 requests = Array(self.requests.values)
             case .draining, .closing, .closed:
                 requests = []
@@ -1228,73 +1019,6 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
         return task
     }
 
-    fileprivate func bindSession(
-        _ sessionID: String,
-        on connection: Connection,
-        to operation: RequestOperation
-    ) -> Bool {
-        lock.lock()
-        let current: GenerationState
-        let requiresFiniteResponse: Bool
-        switch state {
-        case .accepting(let accepting):
-            current = accepting
-            requiresFiniteResponse = false
-        case .admissionClosed(let admissionClosed), .draining(let admissionClosed, _):
-            current = admissionClosed
-            requiresFiniteResponse = true
-        case .closing, .closed:
-            lock.unlock()
-            return false
-        }
-        guard let ownedConnection = current.connections[connection.id],
-              ownedConnection === connection else {
-            lock.unlock()
-            return false
-        }
-        let didBind = connection.bindSessionWhileGenerationPermits(
-            sessionID,
-            to: operation,
-            requiresFiniteResponse: requiresFiniteResponse
-        )
-        lock.unlock()
-        return didBind
-    }
-
-    fileprivate func withActiveSessionRequest(
-        on connection: Connection,
-        for operation: RequestOperation,
-        sessionID: String,
-        _ body: () -> Void
-    ) -> Bool {
-        lock.lock()
-        let current: GenerationState
-        let requiresFiniteResponse: Bool
-        switch state {
-        case .accepting(let accepting):
-            current = accepting
-            requiresFiniteResponse = false
-        case .admissionClosed(let admissionClosed), .draining(let admissionClosed, _):
-            current = admissionClosed
-            requiresFiniteResponse = true
-        case .closing, .closed:
-            lock.unlock()
-            return false
-        }
-        guard let ownedConnection = current.connections[connection.id],
-              ownedConnection === connection else {
-            lock.unlock()
-            return false
-        }
-        let didPerform = connection.performWhileGenerationPermits(
-            for: operation,
-            sessionID: sessionID,
-            requiresFiniteResponse: requiresFiniteResponse,
-            body
-        )
-        lock.unlock()
-        return didPerform
-    }
     package func beginServerStopDrain() -> ClosingGeneration {
         beginDraining(.serverStop)
         return ClosingGeneration(owner: self)
@@ -1419,23 +1143,7 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
         }
     }
 
-    package func waitUntilRequestTerminalForTesting(requestID: UUID) async -> TerminalCause? {
-        let connections: [Connection] = lock.withLock {
-            switch state {
-            case .accepting(let current),
-                 .admissionClosed(let current),
-                 .draining(let current, _),
-                 .closing(let current, _):
-                Array(current.connections.values)
-            case .closed:
-                []
-            }
-        }
-        let operation = connections.lazy.compactMap { $0.resolve(requestID: requestID) }.first
-        return await operation?.waitUntilTerminalCause()
-    }
-
-    package func resolve(_ token: OperationToken, sessionID: String) -> RequestOperation? {
+    package func resolve(_ token: OperationToken) -> RequestOperation? {
         lock.lock()
         let connection: Connection?
         switch state {
@@ -1448,9 +1156,7 @@ package final class MCPHTTPNetworkResourceOwner: @unchecked Sendable {
             connection = nil
         }
         lock.unlock()
-        guard let operation = connection?.resolve(requestID: token.requestID),
-              operation.belongs(to: sessionID) else { return nil }
-        return operation
+        return connection?.resolve(requestID: token.requestID)
     }
 
     fileprivate func connectionDidClose(_ connection: Connection) {

@@ -7,7 +7,7 @@ Usage: scripts/review-history-e2e/run.sh [options]
 
 Builds and launches the real CodexReviewMonitor app, completes a real review,
 relaunches the app with the same isolated SQLite database, and verifies restored
-history plus MCP session isolation.
+history and MCP access to live jobs only.
 
 Options:
   --artifacts-dir <path>        Use a new, non-existing artifact directory.
@@ -271,10 +271,16 @@ mcp_decode_response() {
 
 mcp_post() {
   local endpoint="$1"
-  local session_identifier="$2"
-  local request_path="$3"
-  local response_prefix="$4"
-  local timeout_seconds="$5"
+  local request_path="$2"
+  local response_prefix="$3"
+  local timeout_seconds="$4"
+  local method name
+  method="$(/usr/bin/jq -er '.method' "$request_path")"
+  name="$(/usr/bin/jq -r '.params.name // empty' "$request_path")"
+  /usr/bin/jq '.params._meta = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientCapabilities": {}
+  }' "$request_path" >"$response_prefix.request.json"
   local header_path="$response_prefix.headers"
   local body_path="$response_prefix.body"
   local json_path="$response_prefix.json"
@@ -288,11 +294,14 @@ mcp_post() {
     --request POST
     --header 'Content-Type: application/json'
     --header 'Accept: text/event-stream, application/json'
-    --data-binary "@$request_path"
+    --header 'MCP-Protocol-Version: 2026-07-28'
+    --header "Mcp-Method: $method"
+    --header "Authorization: Bearer $review_key"
+    --data-binary "@$response_prefix.request.json"
   )
 
-  if [[ -n "$session_identifier" ]]; then
-    curl_arguments+=(--header "MCP-Session-Id: $session_identifier")
+  if [[ -n "$name" ]]; then
+    curl_arguments+=(--header "Mcp-Name: $name")
   fi
   local curl_status=0
   /usr/bin/curl "${curl_arguments[@]}" "$endpoint" || curl_status=$?
@@ -300,6 +309,8 @@ mcp_post() {
     return "$curl_status"
   fi
   mcp_decode_response "$body_path" "$json_path"
+  /usr/bin/jq -e '.result.resultType == "complete"' "$json_path" >/dev/null \
+    || die "MCP request did not return a complete result: $json_path"
 }
 
 wait_for_diagnostics() {
@@ -556,34 +567,17 @@ endpoint="$(/usr/bin/jq -r '.serverURL' "$live_diagnostics_path")"
   ($endpoint | test("^http://(localhost|127\\.0\\.0\\.1):" + ($port | tostring) + "/mcp$"))
 ' | /usr/bin/jq -e . >/dev/null || die "app published an unexpected MCP endpoint: $endpoint"
 
-/usr/bin/jq -n '{
-  jsonrpc: "2.0",
-  id: 1,
-  method: "initialize",
-  params: {
-    protocolVersion: "2025-11-25",
-    capabilities: {},
-    clientInfo: {name: "CodexReviewHistoryE2E", version: "1.0"}
-  }
-}' >"$artifacts_dir/initialize-live.request.json"
+review_key="$(/usr/bin/uuidgen)"
+/usr/bin/jq -n '{jsonrpc: "2.0", id: 1, method: "server/discover"}' \
+  >"$artifacts_dir/discover.request.json"
 mcp_post \
   "$endpoint" \
-  "" \
-  "$artifacts_dir/initialize-live.request.json" \
-  "$artifacts_dir/initialize-live.response" \
+  "$artifacts_dir/discover.request.json" \
+  "$artifacts_dir/discover.response" \
   30
-/usr/bin/jq -e '.result.protocolVersion == "2025-11-25"' \
-  "$artifacts_dir/initialize-live.response.json" >/dev/null \
-  || die "initialize response did not accept the requested MCP protocol"
-live_session_id="$(/usr/bin/awk '
-  tolower($0) ~ /^mcp-session-id:/ {
-    sub(/^[^:]*:[[:space:]]*/, "")
-    sub(/\r$/, "")
-    session_id = $0
-  }
-  END { print session_id }
-' "$artifacts_dir/initialize-live.response.headers")"
-[[ -n "$live_session_id" ]] || die "initialize response omitted MCP-Session-Id"
+/usr/bin/jq -e '.result.supportedVersions == ["2026-07-28"]' \
+  "$artifacts_dir/discover.response.json" >/dev/null \
+  || die "server/discover returned unexpected MCP versions"
 
 /usr/bin/jq -n --arg cwd "$fixture_path" '{
   jsonrpc: "2.0",
@@ -597,7 +591,6 @@ live_session_id="$(/usr/bin/awk '
 review_start_transport_status=0
 mcp_post \
   "$endpoint" \
-  "$live_session_id" \
   "$artifacts_dir/review-start.request.json" \
   "$artifacts_dir/review-start.response" \
   "$review_timeout_seconds" \
@@ -608,7 +601,7 @@ printf '%s\n' "$review_start_transport_status" \
 final_review_response=""
 [[ "$review_start_transport_status" -eq 0 ]] \
   || die "real review_start transport failed with curl status $review_start_transport_status"
-/usr/bin/jq -e '.result.isError == false' \
+/usr/bin/jq -e '(.result | (has("isError") | not) or .isError == false)' \
   "$artifacts_dir/review-start.response.json" >/dev/null \
   || die "real review_start returned an error"
 job_id="$(/usr/bin/jq -r '.result.structuredContent.jobId // empty' \
@@ -626,11 +619,10 @@ while true; do
   }' >"$artifacts_dir/review-await-$review_request_id.request.json"
   mcp_post \
     "$endpoint" \
-    "$live_session_id" \
     "$artifacts_dir/review-await-$review_request_id.request.json" \
     "$artifacts_dir/review-await-$review_request_id.response" \
     "$review_timeout_seconds"
-  /usr/bin/jq -e '.result.isError == false' \
+  /usr/bin/jq -e '(.result | (has("isError") | not) or .isError == false)' \
     "$artifacts_dir/review-await-$review_request_id.response.json" >/dev/null \
     || die "real review_await returned an error"
   review_status="$(/usr/bin/jq -r '.result.structuredContent.lifecycle.status // empty' \
@@ -735,50 +727,18 @@ restored_endpoint="$(/usr/bin/jq -r '.serverURL' "$restored_diagnostics_path")"
 
 /usr/bin/jq -n '{
   jsonrpc: "2.0",
-  id: 10,
-  method: "initialize",
-  params: {
-    protocolVersion: "2025-11-25",
-    capabilities: {},
-    clientInfo: {name: "CodexReviewHistoryE2ERestoredSession", version: "1.0"}
-  }
-}' >"$artifacts_dir/initialize-restored.request.json"
-mcp_post \
-  "$restored_endpoint" \
-  "" \
-  "$artifacts_dir/initialize-restored.request.json" \
-  "$artifacts_dir/initialize-restored.response" \
-  30
-/usr/bin/jq -e '.result.protocolVersion == "2025-11-25"' \
-  "$artifacts_dir/initialize-restored.response.json" >/dev/null \
-  || die "restored initialize response did not accept the MCP protocol"
-restored_session_id="$(/usr/bin/awk '
-  tolower($0) ~ /^mcp-session-id:/ {
-    sub(/^[^:]*:[[:space:]]*/, "")
-    sub(/\r$/, "")
-    session_id = $0
-  }
-  END { print session_id }
-' "$artifacts_dir/initialize-restored.response.headers")"
-[[ -n "$restored_session_id" ]] || die "restored initialize response omitted MCP-Session-Id"
-[[ "$restored_session_id" != "$live_session_id" ]] \
-  || die "relaunch reused the previous process MCP session"
-
-/usr/bin/jq -n '{
-  jsonrpc: "2.0",
   id: 11,
   method: "tools/call",
   params: {name: "review_list", arguments: {limit: 20}}
 }' >"$artifacts_dir/restored-list.request.json"
 mcp_post \
   "$restored_endpoint" \
-  "$restored_session_id" \
   "$artifacts_dir/restored-list.request.json" \
   "$artifacts_dir/restored-list.response" \
   30
-/usr/bin/jq -e '.result.isError == false and .result.structuredContent.items == []' \
+/usr/bin/jq -e '(.result | (has("isError") | not) or .isError == false) and .result.structuredContent.items == []' \
   "$artifacts_dir/restored-list.response.json" >/dev/null \
-  || die "new MCP session listed previous-process history"
+  || die "MCP listed previous-process history"
 
 request_id=11
 for denied_tool in review_read review_await review_cancel; do
@@ -803,7 +763,6 @@ for denied_tool in review_read review_await review_cancel; do
     }' >"$artifacts_dir/restored-$denied_tool.request.json"
   mcp_post \
     "$restored_endpoint" \
-    "$restored_session_id" \
     "$artifacts_dir/restored-$denied_tool.request.json" \
     "$artifacts_dir/restored-$denied_tool.response" \
     30
@@ -814,7 +773,7 @@ for denied_tool in review_read review_await review_cancel; do
     and .result.content[0].text == $expected_denial
   ' \
     "$artifacts_dir/restored-$denied_tool.response.json" >/dev/null \
-    || die "new MCP session accessed restored history through $denied_tool"
+    || die "MCP accessed restored history through $denied_tool"
 done
 
 /usr/bin/jq -n \

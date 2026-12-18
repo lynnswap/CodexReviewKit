@@ -17,7 +17,7 @@ usage() {
   cat <<'EOF'
 Usage: scripts/check-compatibility.sh [all|consumer|mcp]
 
-With no argument, runs all v0.6.2 compatibility gates:
+With no argument, runs the product consumer and MCP contract checks:
   scripts/check-compatibility.sh
 EOF
 }
@@ -45,7 +45,7 @@ run_mcp() {
     --build-system swiftbuild \
     --disable-automatic-resolution \
     --no-parallel \
-    --filter toolsListMatchesPublishedV062Golden
+    --filter toolsListMatchesStatelessContract
 }
 
 gate="${1:-all}"
