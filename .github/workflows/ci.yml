@@ -159,6 +159,11 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test release preparation
+        run: python3 -m unittest discover --start-directory scripts/tests --pattern 'test_prepare_release.py' --verbose
 
       - name: Run local build tests
         timeout-minutes: 2
@@ -170,7 +175,7 @@ jobs:
 
   release-contract-tests:
     name: Release Contract Tests (Xcode 27)
-    # The release contract tests install their pinned Python dependencies from PyPI.
+    # The native signing test builds a DMG with pinned packages from PyPI.
     runs-on: xcode-27
     timeout-minutes: 5
     steps:
@@ -179,12 +184,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Test remote release contracts
+      - name: Test release signing
         timeout-minutes: 3
         run: |
           python3 -m venv "$RUNNER_TEMP/release-tests"
           "$RUNNER_TEMP/release-tests/bin/python3" -m pip install --require-hashes --only-binary=:all: -r scripts/release-requirements.txt
-          "$RUNNER_TEMP/release-tests/bin/python3" -m unittest discover --start-directory scripts/tests --pattern 'test_prepare_release.py' --verbose
           "$RUNNER_TEMP/release-tests/bin/python3" -m unittest discover --start-directory scripts/tests --pattern 'test_sign_release.py' --verbose
 
   monitor-tests:
