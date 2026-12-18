@@ -6,22 +6,6 @@ import CodexReviewTesting
 @Suite("MCP server adapter")
 @MainActor
 struct CodexReviewMCPServerTests {
-    @Test func exposesExpectedReviewTools() {
-        let backend = FakeCodexReviewBackend()
-        let store = CodexReviewStore.makeTestingStore(
-            backend: TestingCodexReviewStoreBackend(reviewBackend: backend)
-        )
-        let server = CodexReviewMCPServer(store: store)
-
-        #expect(server.tools.map(\.name) == [
-            .reviewStart,
-            .reviewAwait,
-            .reviewRead,
-            .reviewList,
-            .reviewCancel,
-        ])
-    }
-
     @Test func reviewStartConvertsToSystemCommand() async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
@@ -53,6 +37,7 @@ struct CodexReviewMCPServerTests {
         )
         let job = CodexReviewJob.makeForTesting(
             id: "job-1",
+            sessionID: "session-1",
             cwd: "/tmp/project",
             targetSummary: "Uncommitted changes",
             status: .failed,
@@ -70,13 +55,13 @@ struct CodexReviewMCPServerTests {
         let server = CodexReviewMCPServer(store: store)
 
         let defaultResponse = try await server.handle(.reviewRead(
-            sessionID: nil,
+            sessionID: "session-1",
             jobID: job.id,
             logFilter: .defaultSetting,
             logPage: .default
         ))
         let allResponse = try await server.handle(.reviewRead(
-            sessionID: nil,
+            sessionID: "session-1",
             jobID: job.id,
             logFilter: .all,
             logPage: .default
@@ -130,7 +115,6 @@ struct CodexReviewMCPServerTests {
             return
         }
         #expect(result.items.isEmpty)
-        #expect(server.hasActiveReviews(in: "session-1") == false)
         await #expect(throws: CodexReviewAPI.Error.self) {
             try await server.handle(.reviewRead(
                 sessionID: "session-1",
@@ -150,7 +134,8 @@ struct CodexReviewMCPServerTests {
             try await server.handle(.reviewCancel(
                 sessionID: "session-1",
                 selector: .init(jobID: restored.id),
-                reason: .mcpClient(message: "Stop")
+                reason: .mcpClient(message: "Stop"),
+                waitTimeout: .zero
             ))
         }
     }

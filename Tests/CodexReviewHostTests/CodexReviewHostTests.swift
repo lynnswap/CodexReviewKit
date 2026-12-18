@@ -5105,7 +5105,7 @@ struct CodexReviewHostTests {
         #expect(try Data(contentsOf: mainCodexHomeURL.appendingPathComponent("auth.json")) == originalAuth)
     }
 
-    @Test func liveStoreStopLetsHTTPServerCancelSessionsBeforeDroppingBackend() async throws {
+    @Test func liveStoreStopInterruptsMCPReviewBeforeDroppingBackend() async throws {
         let homeURL = try temporaryHome()
         let mainCodexHomeURL = homeURL.appendingPathComponent(".codex_review", isDirectory: true)
         let interruptGate = AsyncGate()
@@ -5121,6 +5121,7 @@ struct CodexReviewHostTests {
         try await transport.enqueue(AppServerAPI.Thread.Start.Response(threadID: "thread-1", model: "gpt-5"), for: "thread/start")
         try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn-1"), for: "turn/start")
         try await transport.enqueue(EmptyResponse(), for: "turn/interrupt")
+        try await enqueueReviewCleanupResponses(transport)
         let store = CodexReviewStore.makeLiveStoreForTesting(
             environment: ["HOME": homeURL.path],
             webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
@@ -5139,11 +5140,7 @@ struct CodexReviewHostTests {
 
         await store.start(forceRestartIfNeeded: true)
         let endpoint = try #require(store.serverURL)
-        let sessionID = try await initializeMCPSession(endpoint: endpoint)
-        async let reviewRead = store.startReview(
-            sessionID: sessionID,
-            request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
-        )
+        async let reviewRead = startMCPReview(endpoint: endpoint)
         try #require(await StoreSnapshotProbe(store: store).waitUntil { snapshot in
             snapshot.jobs.first?.activeRun?.turnID == "turn-1"
         } != nil)
@@ -5172,7 +5169,7 @@ struct CodexReviewHostTests {
         #expect(methodsBeforeInterruptCompletes.contains("turn/interrupt"))
         #expect(methodsBeforeInterruptCompletes.contains("thread/backgroundTerminals/clean") == false)
         #expect(methodsBeforeInterruptCompletes.contains("thread/delete") == false)
-        #expect(result.core.lifecycle.status == .cancelled)
+        #expect(result == "cancelled")
         let methods = await transport.recordedRequests().map(\.method)
         let interruptIndex = try #require(methods.firstIndex(of: "turn/interrupt"))
         let cleanupIndex = try #require(methods.firstIndex(of: "thread/backgroundTerminals/clean"))
@@ -6988,28 +6985,36 @@ private func pathComponent(forAccountKey accountKey: String) -> String {
         ?? accountKey
 }
 
-private func initializeMCPSession(endpoint: URL) async throws -> String {
+private func startMCPReview(endpoint: URL) async throws -> String {
     var request = URLRequest(url: endpoint)
     request.httpMethod = "POST"
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
+    request.setValue("2026-07-28", forHTTPHeaderField: "MCP-Protocol-Version")
+    request.setValue("tools/call", forHTTPHeaderField: "Mcp-Method")
+    request.setValue("review_start", forHTTPHeaderField: "Mcp-Name")
+    request.setValue("Bearer \(UUID().uuidString)", forHTTPHeaderField: "Authorization")
     request.httpBody = try JSONSerialization.data(withJSONObject: [
         "jsonrpc": "2.0",
         "id": 1,
-        "method": "initialize",
+        "method": "tools/call",
         "params": [
-            "protocolVersion": "2025-11-25",
-            "capabilities": [:],
-            "clientInfo": [
-                "name": "CodexReviewHostTests",
-                "version": "0.0.0",
+            "_meta": [
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": [:] as [String: Any],
             ],
+            "name": "review_start",
+            "arguments": ["cwd": "/tmp/project", "target": ["type": "uncommittedChanges"]],
         ],
     ])
-    let (_, response) = try await URLSession.shared.data(for: request)
+    let (data, response) = try await URLSession.shared.data(for: request)
     let httpResponse = try #require(response as? HTTPURLResponse)
     #expect(httpResponse.statusCode == 200)
-    return try #require(httpResponse.value(forHTTPHeaderField: "MCP-Session-Id"))
+    let reply = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let result = try #require(reply["result"] as? [String: Any])
+    let content = try #require(result["structuredContent"] as? [String: Any])
+    let lifecycle = try #require(content["lifecycle"] as? [String: Any])
+    return try #require(lifecycle["status"] as? String)
 }
 
 private func emitInterruptedTurn(

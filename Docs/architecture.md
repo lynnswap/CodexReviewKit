@@ -31,7 +31,14 @@ run concurrently.
 
 History keeps review metadata, final results, and findings in SQLite. Live
 transcripts stay in memory. After relaunch, the UI restores past reviews.
-Each MCP session can access only the jobs it started.
+Each listener runs one MCP server and one stateless HTTP transport. SwiftNIO
+owns the connections and writes each response chunk before reading the next.
+On shutdown it drains admitted requests and closes open subscription streams
+before the SDK server stops.
+
+Tool calls use a hash of the client's review key as the store's owner ID.
+Reconnecting with the same key preserves access to live jobs. Restored
+history is visible only in the app.
 
 ## Codex updates
 

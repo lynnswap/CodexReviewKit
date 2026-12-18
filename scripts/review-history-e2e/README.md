@@ -9,7 +9,7 @@ scripts/review-history-e2e/run.sh
 
 The script builds ReviewMonitor, runs a review in a temporary repository, and
 relaunches the app with the same test database. It checks that the result is
-restored and that a new MCP session cannot access it. The artifact directory
+restored and that even the original MCP client cannot access it. The artifact directory
 contains the logs, database output, and `e2e-summary.json`.
 
 ## Inspect the restored UI

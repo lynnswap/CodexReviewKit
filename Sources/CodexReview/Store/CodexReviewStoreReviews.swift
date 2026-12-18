@@ -25,7 +25,8 @@ extension CodexReviewStore {
     package func startReview(
         sessionID: String,
         request: CodexReviewAPI.Start.Request,
-        waitTimeout: Duration? = nil
+        waitTimeout: Duration? = nil,
+        endWait: AsyncStream<Void>? = nil
     ) async throws -> CodexReviewAPI.Job.Snapshot {
         await loadReviewHistoryIfNeeded()
         try requireReviewHistoryAvailable()
@@ -36,6 +37,7 @@ extension CodexReviewStore {
                 sessionID: sessionID,
                 request: request,
                 waitTimeout: waitTimeout,
+                endWait: endWait,
                 workAdmission: workAdmission
             )
         }
@@ -45,6 +47,7 @@ extension CodexReviewStore {
         sessionID: String,
         request: CodexReviewAPI.Start.Request,
         waitTimeout: Duration?,
+        endWait: AsyncStream<Void>?,
         workAdmission: ReviewStoreWorkRegistry.Admission
     ) async throws -> CodexReviewAPI.Job.Snapshot {
         let accepted = try await beginReview(
@@ -57,7 +60,7 @@ extension CodexReviewStore {
         defer {
             releaseHistoryResultLease(historyResultLease)
         }
-        await waitForReviewTerminal(jobID: jobID, timeout: waitTimeout)
+        await waitForReviewTerminal(jobID: jobID, timeout: waitTimeout, endWait: endWait)
         if waitTimeout == nil {
             if Task.isCancelled, storeWorkRegistry.accepts(workAdmission) {
                 _ = try await performCancelReview(
@@ -69,24 +72,25 @@ extension CodexReviewStore {
             if Task.isCancelled {
                 await reviewWorkerTasks[jobID]?.value
             }
-        } else if !storeWorkRegistry.accepts(workAdmission) {
+        } else if endWait == nil, !storeWorkRegistry.accepts(workAdmission) {
             await accepted.start.waitUntilFinished()
         }
-        return try snapshot(of: job(jobID: jobID, sessionID: sessionID))
+        return try snapshot(of: job(jobID: jobID, sessionID: sessionID), sessionID: sessionID)
     }
 
     package func awaitReview(
         sessionID: String?,
         jobID: String,
-        timeout: Duration? = nil
+        timeout: Duration? = nil,
+        endWait: AsyncStream<Void>? = nil
     ) async throws -> CodexReviewAPI.Job.Snapshot {
         _ = try job(jobID: jobID, sessionID: sessionID)
         let historyResultLease = acquireHistoryResultLease(jobID: jobID)
         defer {
             releaseHistoryResultLease(historyResultLease)
         }
-        await waitForReviewTerminal(jobID: jobID, timeout: timeout)
-        return try snapshot(of: job(jobID: jobID, sessionID: sessionID))
+        await waitForReviewTerminal(jobID: jobID, timeout: timeout, endWait: endWait)
+        return try snapshot(of: job(jobID: jobID, sessionID: sessionID), sessionID: sessionID)
     }
 
     @discardableResult
@@ -857,7 +861,7 @@ extension CodexReviewStore {
         let filteredLogs = projectedLogsForReviewRead(job.logEntries).filter(logFilter.includes)
         let page = pageRequest.page(total: filteredLogs.count)
         return CodexReviewAPI.Read.Result(
-            job: snapshot(of: job),
+            job: snapshot(of: job, sessionID: sessionID),
             logs: Array(filteredLogs[page.offset..<page.offset + page.returned]),
             logsPage: page,
             rawLogText: job.rawLogText
@@ -872,7 +876,7 @@ extension CodexReviewStore {
     ) -> CodexReviewAPI.List.Result {
         let matches = filteredJobs(sessionID: sessionID, cwd: cwd, statuses: statuses)
         let clampedLimit = min(max(limit ?? 20, 1), 100)
-        return .init(items: matches.prefix(clampedLimit).map(snapshot(of:)))
+        return .init(items: matches.prefix(clampedLimit).map { snapshot(of: $0, sessionID: sessionID) })
     }
 
     package func resolveJob(sessionID: String? = nil, selector: CodexReviewAPI.Job.Selector) throws -> CodexReviewJob {
@@ -885,51 +889,71 @@ extension CodexReviewStore {
         if matches.isEmpty {
             throw CodexReviewAPI.Error.jobNotFound("No review job matched the selector.")
         }
-        throw CodexReviewAPI.Job.SelectionError.ambiguous(matches.map(snapshot(of:)))
-    }
-
-    package func cancelReview(
-        jobID: String,
-        sessionID: String,
-        cancellation: ReviewCancellation = .system()
-    ) async throws -> CodexReviewAPI.Cancel.Outcome {
-        try await performThrowingRegisteredStoreWork(
-            kind: .reviewMutation("cancel")
-        ) { @MainActor store, workAdmission in
-            guard let job = store.job(id: jobID), job.belongs(toLiveSession: sessionID) else {
-                throw CodexReviewAPI.Error.jobNotFound("Job \(jobID) was not found.")
-            }
-            return try await store.performCancelReview(
-                jobID: jobID,
-                cancellation: cancellation,
-                workAdmission: workAdmission
-            )
-        }
+        throw CodexReviewAPI.Job.SelectionError.ambiguous(matches.map { snapshot(of: $0, sessionID: sessionID) })
     }
 
     @discardableResult
     package func cancelReview(
         jobID: String,
-        cancellation: ReviewCancellation = .system()
+        sessionID: String? = nil,
+        cancellation: ReviewCancellation = .system(),
+        waitTimeout: Duration? = nil,
+        endWait: AsyncStream<Void>? = nil
     ) async throws -> CodexReviewAPI.Cancel.Outcome {
-        try await performThrowingRegisteredStoreWork(
-            kind: .reviewMutation("cancel")
-        ) { @MainActor store, workAdmission in
-            try await store.performCancelReview(
-                jobID: jobID,
-                cancellation: cancellation,
-                workAdmission: workAdmission
-            )
+        guard let waitTimeout else {
+            return try await performThrowingRegisteredStoreWork(
+                kind: .reviewMutation("cancel")
+            ) { @MainActor store, admission in
+                try await store.performCancelReview(
+                    jobID: jobID, sessionID: sessionID, cancellation: cancellation, workAdmission: admission
+                )
+            }
         }
+        let job = try job(jobID: jobID, sessionID: sessionID)
+        let wasTerminal = job.isTerminal
+        try Task.checkCancellation()
+        guard let admission = storeWorkRegistry.register(.reviewMutation("cancel")) else {
+            throw CodexReviewAPI.Error.io("Review Store work admission is closed.")
+        }
+
+        // The Store owns the interrupt once admitted. Ending the HTTP wait must
+        // leave it registered until the backend and the review worker finish.
+        let (results, reply) = AsyncThrowingStream<CodexReviewAPI.Cancel.Outcome, any Error>.makeStream()
+        let interrupt = Task { @MainActor in
+            defer { storeWorkRegistry.finish(admission) }
+            do {
+                guard storeWorkRegistry.accepts(admission) else { throw CancellationError() }
+                let result = try await performCancelReview(
+                    jobID: jobID, sessionID: sessionID, cancellation: cancellation, workAdmission: admission
+                )
+                reply.yield(result)
+                reply.finish()
+            } catch {
+                reply.finish(throwing: error)
+                throw error
+            }
+        }
+        storeWorkRegistry.install(interrupt, for: admission)
+
+        let earlyReply = scheduleEarlyReply(timeout: waitTimeout, endWait: endWait) {
+            reply.finish()
+        }
+        defer { earlyReply.cancel() }
+        var iterator = results.makeAsyncIterator()
+        if let outcome = try await iterator.next() { return outcome }
+        try Task.checkCancellation()
+        let core = responseCore(for: job, sessionID: sessionID)
+        return .init(jobID: jobID, cancelled: !wasTerminal && core.lifecycle.status == .cancelled, core: core)
     }
 
     func performCancelReview(
         jobID: String,
+        sessionID: String? = nil,
         cancellation: ReviewCancellation,
         rejectionDisposition: ReviewCancellationRequestReceipt.RejectionDisposition = .reportFailure,
         workAdmission: ReviewStoreWorkRegistry.Admission? = nil
     ) async throws -> CodexReviewAPI.Cancel.Outcome {
-        let job = try job(jobID: jobID)
+        let job = try job(jobID: jobID, sessionID: sessionID)
         if job.isTerminal {
             await waitForHistoryTerminalCommitIfNeeded(jobID: job.id)
             return .init(jobID: job.id, cancelled: false, core: job.core)
@@ -1239,19 +1263,36 @@ extension CodexReviewStore {
             if let cwd, job.cwd != cwd {
                 return false
             }
-            if let statusSet, statusSet.contains(job.core.lifecycle.status) == false {
+            if let statusSet, !statusSet.contains(responseCore(for: job, sessionID: sessionID).lifecycle.status) {
                 return false
             }
             return true
         }
     }
 
-    private func snapshot(of job: CodexReviewJob) -> CodexReviewAPI.Job.Snapshot {
+    // The app can inspect the live state immediately. Publish terminal results
+    // to the owning client only after the history write resolves.
+    private func responseCore(for job: CodexReviewJob, sessionID: String?) -> ReviewJobCore {
+        guard sessionID != nil, job.isTerminal, !historyTerminalCommitIsResolved(jobID: job.id) else {
+            return job.core
+        }
+        return .init(
+            run: job.core.run,
+            lifecycle: .init(
+                status: .running,
+                startedAt: job.core.lifecycle.startedAt,
+                cancellation: job.core.lifecycle.cancellation
+            ),
+            output: .init(summary: "Saving review history.")
+        )
+    }
+
+    private func snapshot(of job: CodexReviewJob, sessionID: String?) -> CodexReviewAPI.Job.Snapshot {
         CodexReviewAPI.Job.Snapshot(
             jobID: job.id,
             cwd: job.cwd,
             targetSummary: job.targetSummary,
-            core: job.core,
+            core: responseCore(for: job, sessionID: sessionID),
             elapsedSeconds: elapsedSeconds(for: job),
             cancellable: job.isTerminal == false && job.cancellationRequested == false
         )
@@ -2059,24 +2100,54 @@ extension CodexReviewStore {
         resumeReviewWaiters(for: job.id)
     }
 
-    private func waitForReviewTerminal(jobID: String, timeout: Duration?) async {
+    // The HTTP request can outlive a review generation. Its deadline and
+    // disconnect signal must also work while the Store is replacing the runtime.
+    private func scheduleEarlyReply(
+        timeout: Duration?,
+        endWait: AsyncStream<Void>?,
+        reply: @escaping @MainActor @Sendable () -> Void
+    ) -> Task<Void, Never> {
+        Task {
+            await withTaskGroup(of: Void.self) { group in
+                if let timeout {
+                    group.addTask { try? await Task.sleep(for: timeout) }
+                }
+                if let endWait {
+                    group.addTask {
+                        var iterator = endWait.makeAsyncIterator()
+                        _ = await iterator.next()
+                    }
+                }
+                await group.next()
+                group.cancelAll()
+            }
+            if !Task.isCancelled { reply() }
+        }
+    }
+
+    private func waitForReviewTerminal(jobID: String, timeout: Duration?, endWait: AsyncStream<Void>? = nil) async {
         guard isReviewResultReady(jobID: jobID) == false else {
             return
         }
         let waiterID = UUID()
-        let timeoutTask = timeout.flatMap { duration in
-            startRegisteredStoreWork(
-                kind: .reviewWaiter(jobID: jobID)
-            ) { @MainActor [weak self] _ in
+        let allowsEarlySnapshot = endWait != nil
+        let timeoutTask: Task<Void, Never>?
+        if let endWait {
+            timeoutTask = scheduleEarlyReply(timeout: timeout, endWait: endWait) { [weak self] in
+                self?.resumeReviewWaiter(jobID: jobID, waiterID: waiterID, allowsEarlySnapshot: true)
+            }
+        } else if let timeout {
+            timeoutTask = startRegisteredStoreWork(kind: .reviewWaiter(jobID: jobID)) { store in
                 do {
-                    try await Task.sleep(for: duration)
+                    try await Task.sleep(for: timeout)
                 } catch {
                     return
                 }
-                self?.resumeReviewWaiter(jobID: jobID, waiterID: waiterID)
+                store.resumeReviewWaiter(jobID: jobID, waiterID: waiterID, allowsEarlySnapshot: false)
             }
+        } else {
+            timeoutTask = nil
         }
-
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 if isReviewResultReady(jobID: jobID) {
@@ -2093,11 +2164,11 @@ extension CodexReviewStore {
         } onCancel: {
             timeoutTask?.cancel()
             Task { @MainActor [weak self] in
-                self?.resumeReviewWaiter(jobID: jobID, waiterID: waiterID)
+                self?.resumeReviewWaiter(jobID: jobID, waiterID: waiterID, allowsEarlySnapshot: allowsEarlySnapshot)
             }
         }
         timeoutTask?.cancel()
-        if job(id: jobID)?.isTerminal == true,
+        if !allowsEarlySnapshot, job(id: jobID)?.isTerminal == true,
            isReviewResultReady(jobID: jobID) == false {
             await waitForReviewTerminal(jobID: jobID, timeout: nil)
         }
@@ -2124,8 +2195,8 @@ extension CodexReviewStore {
         return historyTerminalCommitIsResolved(jobID: jobID)
     }
 
-    private func resumeReviewWaiter(jobID: String, waiterID: UUID) {
-        guard job(id: jobID)?.isTerminal != true else {
+    private func resumeReviewWaiter(jobID: String, waiterID: UUID, allowsEarlySnapshot: Bool) {
+        if !allowsEarlySnapshot, job(id: jobID)?.isTerminal == true {
             resumeReviewWaiters(for: jobID)
             return
         }

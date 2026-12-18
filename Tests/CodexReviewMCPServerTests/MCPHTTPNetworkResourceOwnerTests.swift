@@ -1,6 +1,7 @@
 import Foundation
 import MCP
 import Testing
+import CodexReview
 import CodexReviewMCPServer
 import CodexReviewTesting
 
@@ -120,7 +121,6 @@ struct MCPHTTPNetworkResourceOwnerTests {
         #expect(draining.responseEnd == .pending)
         #expect(resource.closeSignalCount() == 0)
 
-        #expect(admitted.operation.bindSession("session-finite-drain"))
         let domainTask = try #require(admitted.operation.startDomainWork {})
         try await domainTask.value
         #expect(resource.closeSignalCount() == 0)
@@ -315,7 +315,6 @@ struct MCPHTTPNetworkResourceOwnerTests {
         let connection = try #require(owner.admitConnection(resource))
         let admitted = try #require(connection.admitRequest(finalForConnection: true))
         #expect(admitted.operation.promoteToFiniteResponse())
-        #expect(admitted.operation.bindSession("session-final-connection"))
 
         let task = try #require(admitted.operation.startDomainWork {})
         try await task.value
@@ -332,7 +331,6 @@ struct MCPHTTPNetworkResourceOwnerTests {
         let resource = TestingConnectionResource()
         let connection = try #require(owner.admitConnection(resource))
         let admitted = try #require(connection.admitRequest())
-        #expect(admitted.operation.bindSession("session-response-join"))
         let started = AsyncGate()
         let release = AsyncGate()
         let domainTask = try #require(admitted.operation.startDomainWork {
@@ -372,7 +370,6 @@ struct MCPHTTPNetworkResourceOwnerTests {
         let resource = TestingConnectionResource()
         let connection = try #require(owner.admitConnection(resource))
         let admitted = try #require(connection.admitRequest())
-        #expect(admitted.operation.bindSession("session-caller-cancel"))
         let started = AsyncGate()
         let release = AsyncGate()
         let observation = StartObservation()
@@ -400,7 +397,6 @@ struct MCPHTTPNetworkResourceOwnerTests {
         let resource = TestingConnectionResource()
         let connection = try #require(owner.admitConnection(resource))
         let admitted = try #require(connection.admitRequest())
-        #expect(admitted.operation.bindSession("session-domain-completion"))
         let task = try #require(admitted.operation.startDomainWork {})
 
         try await task.value
@@ -412,159 +408,20 @@ struct MCPHTTPNetworkResourceOwnerTests {
         await closing.waitUntilClosed()
     }
 
-    @Test func domainWorkRequiresAnExactSessionBinding() async throws {
-        let owner = MCPHTTPNetworkResourceOwner(generationID: 23)
-        let resource = TestingConnectionResource()
-        let connection = try #require(owner.admitConnection(resource))
-        let admitted = try #require(connection.admitRequest())
-
-        #expect(admitted.operation.startDomainWork {} == nil)
-        #expect(admitted.operation.bindSession("session-bound"))
-        let task = try #require(admitted.operation.startDomainWork {})
-        try await task.value
-
-        admitted.lease.acknowledgeCompletion()
-        let closing = owner.beginServerStopDrain()
-        resource.acknowledgeClose()
-        await closing.waitUntilClosed()
-    }
-
-    @Test func sessionPublicationLinearizesBeforeGenerationClose() async throws {
-        let owner = MCPHTTPNetworkResourceOwner(generationID: 24)
-        let resource = TestingConnectionResource()
-        let connection = try #require(owner.admitConnection(resource))
-        let admitted = try #require(connection.admitRequest())
-        let sessionID = "session-publish-wins"
-        #expect(admitted.operation.bindSession(sessionID))
-        var publicationCount = 0
-
-        #expect(admitted.operation.withActiveSessionRequest(for: sessionID) {
-            publicationCount += 1
-        })
-        let closing = owner.beginServerStopDrain()
-        #expect(admitted.operation.withActiveSessionRequest(for: sessionID) {
-            publicationCount += 1
-        } == false)
-        #expect(publicationCount == 1)
-
-        admitted.lease.acknowledgeCompletion()
-        resource.acknowledgeClose()
-        await closing.waitUntilClosed()
-    }
-
-    @Test func generationCloseLinearizesBeforeSessionPublication() async throws {
-        let owner = MCPHTTPNetworkResourceOwner(generationID: 25)
-        let resource = TestingConnectionResource()
-        let connection = try #require(owner.admitConnection(resource))
-        let admitted = try #require(connection.admitRequest())
-        let sessionID = "session-close-wins"
-        #expect(admitted.operation.bindSession(sessionID))
-        var publicationCount = 0
-
-        let closing = owner.beginServerStopDrain()
-        #expect(admitted.operation.withActiveSessionRequest(for: sessionID) {
-            publicationCount += 1
-        } == false)
-        #expect(publicationCount == 0)
-
-        admitted.lease.acknowledgeCompletion()
-        resource.acknowledgeClose()
-        await closing.waitUntilClosed()
-    }
-
-    @Test func peerCloseRejectsActiveSessionRequestBody() async throws {
-        let owner = MCPHTTPNetworkResourceOwner(generationID: 26)
-        let resource = TestingConnectionResource()
-        let connection = try #require(owner.admitConnection(resource))
-        let admitted = try #require(connection.admitRequest())
-        let sessionID = "session-peer-close"
-        #expect(admitted.operation.bindSession(sessionID))
-
-        connection.peerClosed()
-        #expect(admitted.operation.withActiveSessionRequest(for: sessionID) {
-            Issue.record("A peer-closed request cannot enter its active session body.")
-        } == false)
-
-        admitted.lease.acknowledgeCompletion()
-        resource.acknowledgeClose()
-        await connection.waitUntilClosed()
-    }
-
-    @Test func transportFailureRejectsActiveSessionRequestBody() async throws {
-        let owner = MCPHTTPNetworkResourceOwner(generationID: 27)
-        let resource = TestingConnectionResource()
-        let connection = try #require(owner.admitConnection(resource))
-        let admitted = try #require(connection.admitRequest())
-        let sessionID = "session-transport-failure"
-        #expect(admitted.operation.bindSession(sessionID))
-
-        connection.transportFailed("broken pipe")
-        #expect(admitted.operation.withActiveSessionRequest(for: sessionID) {
-            Issue.record("A transport-failed request cannot enter its active session body.")
-        } == false)
-
-        admitted.lease.acknowledgeCompletion()
-        resource.acknowledgeClose()
-        await connection.waitUntilClosed()
-    }
-
-    @Test func operationIdentityResolvesOnlyItsBoundSessionAndActiveOwner() async throws {
+    @Test func operationIdentityResolvesOnlyItsActiveOwner() async throws {
         let owner = MCPHTTPNetworkResourceOwner(generationID: 16)
         let resource = TestingConnectionResource()
         let connection = try #require(owner.admitConnection(resource))
         let admitted = try #require(connection.admitRequest())
 
-        #expect(admitted.operation.bindSession("session-16"))
-        #expect(admitted.operation.bindSession("session-16"))
-        #expect(admitted.operation.bindSession("other-session") == false)
         let token = try #require(MCPHTTPNetworkResourceOwner.OperationToken(
             headerValue: admitted.operation.token.headerValue
         ))
-        #expect(owner.resolve(token, sessionID: "session-16") === admitted.operation)
-        #expect(owner.resolve(token, sessionID: "other-session") == nil)
+        #expect(owner.resolve(token) === admitted.operation)
         #expect(MCPHTTPNetworkResourceOwner.OperationToken(headerValue: "client-spoof") == nil)
 
         admitted.lease.acknowledgeCompletion()
-        #expect(owner.resolve(token, sessionID: "session-16") == nil)
-        #expect(admitted.operation.bindSession("session-16") == false)
-        let closing = owner.beginServerStopDrain()
-        resource.acknowledgeClose()
-        await closing.waitUntilClosed()
-    }
-
-    @Test func httpBoundaryReplacesSpoofedIdentityAndBindsTheExactOperation() async throws {
-        let owner = MCPHTTPNetworkResourceOwner(generationID: 17)
-        let resource = TestingConnectionResource()
-        let connection = try #require(owner.admitConnection(resource))
-        let admitted = try #require(connection.admitRequest())
-        let request = HTTPRequest(method: "POST", headers: [
-            "x-cOdExReViEw-ReQuEsT-oPeRaTiOn": "client-spoof",
-            "X-Client": "preserved",
-        ])
-
-        let owned = try #require(CodexReviewMCPHTTPServer.ownedRequest(
-            request,
-            operation: admitted.operation,
-            sessionID: "session-17"
-        ))
-        let identityHeaders = owned.headers.filter {
-            $0.key.lowercased() == MCPHTTPNetworkResourceOwner.operationTokenHeaderName.lowercased()
-        }
-        #expect(identityHeaders.count == 1)
-        #expect(identityHeaders.values.first == admitted.operation.token.headerValue)
-        #expect(owned.header("X-Client") == "preserved")
-        let encodedToken = try #require(identityHeaders.values.first)
-        let token = try #require(MCPHTTPNetworkResourceOwner.OperationToken(
-            headerValue: encodedToken
-        ))
-        #expect(owner.resolve(token, sessionID: "session-17") === admitted.operation)
-        #expect(CodexReviewMCPHTTPServer.ownedRequest(
-            request,
-            operation: admitted.operation,
-            sessionID: "other-session"
-        ) == nil)
-
-        admitted.lease.acknowledgeCompletion()
+        #expect(owner.resolve(token) == nil)
         let closing = owner.beginServerStopDrain()
         resource.acknowledgeClose()
         await closing.waitUntilClosed()
@@ -575,8 +432,6 @@ struct MCPHTTPNetworkResourceOwnerTests {
         let resource = TestingConnectionResource()
         let connection = try #require(owner.admitConnection(resource))
         let admitted = try #require(connection.admitRequest())
-        let sessionID = "session-18"
-        #expect(admitted.operation.bindSession(sessionID))
         let ownedRequest = HTTPRequest(
             method: "POST",
             headers: [
@@ -588,33 +443,29 @@ struct MCPHTTPNetworkResourceOwnerTests {
         await #expect(throws: DomainBridgeFailure.expected) {
             try await performMCPDomainWork(
                 networkResources: owner,
-                sessionID: sessionID,
-                httpContext: ownedRequest
-            ) { throw DomainBridgeFailure.expected }
+                httpRequest: ownedRequest
+            ) { _ in throw DomainBridgeFailure.expected }
+        }
+        await #expect(throws: CodexReviewAPI.Error.self) {
+            try await performMCPDomainWork(
+                networkResources: owner,
+                httpRequest: ownedRequest
+            ) { _ in throw CancellationError() }
         }
         #expect(owner.snapshot().connections[0].requests[0].pendingDomainWorkCount == 0)
         await #expect(throws: MCPError.self) {
             try await performMCPDomainWork(
                 networkResources: owner,
-                sessionID: sessionID,
-                httpContext: nil
-            ) {}
-        }
-        await #expect(throws: MCPError.self) {
-            try await performMCPDomainWork(
-                networkResources: owner,
-                sessionID: "other-session",
-                httpContext: ownedRequest
-            ) {}
+                httpRequest: nil
+            ) { _ in }
         }
 
         owner.closeAdmission()
         await #expect(throws: CancellationError.self) {
             try await performMCPDomainWork(
                 networkResources: owner,
-                sessionID: sessionID,
-                httpContext: nil
-            ) {}
+                httpRequest: nil
+            ) { _ in }
         }
         let closing = owner.beginServerStopDrain()
         admitted.lease.acknowledgeCompletion()
@@ -627,8 +478,6 @@ struct MCPHTTPNetworkResourceOwnerTests {
         let resource = TestingConnectionResource()
         let connection = try #require(owner.admitConnection(resource))
         let admitted = try #require(connection.admitRequest())
-        let sessionID = "session-19"
-        #expect(admitted.operation.bindSession(sessionID))
         let request = HTTPRequest(method: "POST", headers: [
             MCPHTTPNetworkResourceOwner.operationTokenHeaderName:
                 admitted.operation.token.headerValue,
@@ -639,9 +488,8 @@ struct MCPHTTPNetworkResourceOwnerTests {
         let caller = Task {
             try await performMCPDomainWork(
                 networkResources: owner,
-                sessionID: sessionID,
-                httpContext: request
-            ) {
+                httpRequest: request
+            ) { _ in
                 await started.open()
                 await release.waitIgnoringCancellation()
                 if Task.isCancelled { await childSawCancellation.complete() }

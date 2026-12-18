@@ -1,9 +1,28 @@
 # MCP reference
 
-ReviewMonitor hosts a Streamable HTTP MCP server at `http://localhost:9417/mcp`.
-Send the `MCP-Session-Id` returned by `initialize` with subsequent requests.
-Each session can run several reviews and access only its own jobs. Send
-`DELETE` to close the session.
+ReviewMonitor supports [MCP 2026-07-28 over Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+at `http://localhost:9417/mcp`. Send requests with `POST`. Use `server/discover`
+to check capabilities or call a method directly. Clients that require
+`initialize` must switch to the new protocol.
+
+Follow the [client setup](../README.md#quick-start) to generate a review key.
+Send `Authorization: Bearer <UUID>` on each tool call. The client chooses
+the key. It separates live jobs by registration. Any local caller can
+generate a new key and start its own jobs, so keep the listener on loopback.
+Discovery and help resources are public.
+
+When the client supplies a progress token and accepts SSE, ReviewMonitor
+sends progress events while starting, waiting for, or cancelling a review.
+The start, await, and cancel calls wait up to
+540 seconds with progress events or 30 seconds with a plain JSON response.
+The wait starts once the job has been accepted and includes time in the
+queue during a Codex update. While the app saves the final result, a
+snapshot reports `running` with the summary `Saving review history.`.
+
+Closing the sending side or pipelining another request on the same connection
+returns the current snapshot early. The review continues. To stop it, call `review_cancel`.
+After ReviewMonitor relaunches, previously recorded jobs are available only
+in the app.
 
 ## Tools
 
@@ -16,19 +35,17 @@ Pass `cwd` and one of these `target` objects.
 - `{"type":"commit","sha":"abc1234","title":"Optional title"}`
 - `{"type":"custom","instructions":"Free-form review instructions"}`
 
-The call waits up to 540 seconds, including time spent in the queue during a
-Codex update. If `lifecycle.status` is still `queued` or `running`, pass the
+If `lifecycle.status` is still `queued` or `running`, pass the
 returned `jobId` to `review_await`.
 
 ### `review_await`
 
-Pass `jobId` or `jobID` to wait up to another 540 seconds. Repeat until the job
-ends. Both tools return the same [response fields](#response-fields). Use
-`review_read` for logs.
+Pass `jobId` to continue waiting. Repeat until the job ends. Both tools
+return the same [response fields](#response-fields). Use `review_read` for logs.
 
 ### `review_read`
 
-Pass `jobId` or `jobID` to read a snapshot and one page of logs.
+Pass `jobId` to read a snapshot and one page of logs.
 
 | Optional argument | Meaning |
 | --- | --- |
@@ -47,7 +64,7 @@ to see cleanup failures.
 
 ### `review_list`
 
-List jobs in the current session.
+List live jobs started with the same review key, including completed jobs.
 
 | Optional argument | Meaning |
 | --- | --- |
@@ -62,6 +79,9 @@ Each entry in `items` contains `jobId`, `cwd`, `targetSummary`, `run`,
 
 Pass `jobId` to cancel one job. You can also select a job by `cwd` and
 `statuses`. If several jobs match, use the ID of the one you want to cancel.
+If `lifecycle.terminal` is still `null`, cancellation is pending. The server
+continues the interruption after responding. Pass `jobId` to `review_await`
+to find out how the job ended.
 
 ## Response fields
 
