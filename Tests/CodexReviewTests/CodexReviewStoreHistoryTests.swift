@@ -906,8 +906,10 @@ struct CodexReviewStoreHistoryTests {
                 jobID: running.jobID, sessionID: "session-1", cancellation: .mcpClient(message: "Stop"),
                 waitTimeout: .seconds(30), endWait: signal
             )
+            store.storeWorkRegistry.closeReviewAdmission()
+            defer { store.storeWorkRegistry.openReviewAdmission() }
             let pending = try await store.awaitReview(
-                sessionID: "session-1", jobID: running.jobID, timeout: .zero, endWait: signal
+                sessionID: "session-1", jobID: running.jobID, timeout: .zero, endWait: AsyncStream { _ in }
             )
             await received.open()
             return (cancel, pending)
@@ -916,6 +918,12 @@ struct CodexReviewStoreHistoryTests {
             try await backend.waitForInterruptReview(timeout: .seconds(2))
             await backend.yield(.cancelled("Stop"))
             try await entered.wait(timeout: .seconds(2), operation: "history write")
+            let read = try store.readReview(sessionID: "session-1", jobID: running.jobID)
+            #expect(read.job.core.lifecycle.status == .running)
+            #expect(!read.job.cancellable)
+            #expect(store.listReviews(sessionID: "session-1", statuses: [.running]).items == [read.job])
+            #expect(store.listReviews(sessionID: "session-1", statuses: [.cancelled]).items.isEmpty)
+            #expect(try store.readReview(jobID: running.jobID).job.core.lifecycle.status == .cancelled)
             requestSnapshot.finish()
             try await received.wait(timeout: .seconds(2), operation: "nonterminal responses")
         } catch {
