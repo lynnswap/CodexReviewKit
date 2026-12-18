@@ -1,6 +1,7 @@
 import Foundation
 import MCP
 import Testing
+import CodexReview
 import CodexReviewMCPServer
 import CodexReviewTesting
 
@@ -444,6 +445,12 @@ struct MCPHTTPNetworkResourceOwnerTests {
                 networkResources: owner,
                 httpRequest: ownedRequest
             ) { _ in throw DomainBridgeFailure.expected }
+        }
+        await #expect(throws: CodexReviewAPI.Error.self) {
+            try await performMCPDomainWork(
+                networkResources: owner,
+                httpRequest: ownedRequest
+            ) { _ in throw CancellationError() }
         }
         #expect(owner.snapshot().connections[0].requests[0].pendingDomainWorkCount == 0)
         await #expect(throws: MCPError.self) {

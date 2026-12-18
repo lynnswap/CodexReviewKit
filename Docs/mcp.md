@@ -15,7 +15,9 @@ When the client supplies a progress token and accepts SSE, ReviewMonitor
 sends progress events while starting, waiting for, or cancelling a review.
 The start, await, and cancel calls wait up to
 540 seconds with progress events or 30 seconds with a plain JSON response.
-This includes time spent in the queue during a Codex update.
+The wait starts once the job has been accepted and includes time in the
+queue during a Codex update. While the app saves the final result, a
+snapshot reports `running` with the summary `Saving review history.`.
 
 Closing the sending side or pipelining another request on the same connection
 returns the current snapshot early. The review continues. To stop it, call `review_cancel`.

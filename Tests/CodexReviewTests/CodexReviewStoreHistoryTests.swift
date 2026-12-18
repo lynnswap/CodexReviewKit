@@ -884,6 +884,54 @@ struct CodexReviewStoreHistoryTests {
         #expect(await completion.isComplete())
     }
 
+    @Test func earlyRepliesWithholdTerminalCancellationUntilHistoryIsSaved() async throws {
+        let entered = AsyncGate()
+        let release = AsyncGate()
+        let history = ReviewHistoryPersistenceProbe(
+            terminalWriteEntered: entered,
+            terminalWriteRelease: release
+        )
+        let backend = FakeCodexReviewBackend()
+        let store = makeStore(history: history, backend: backend, idGenerator: .init(next: { "job-1" }))
+        let running = try await store.startReview(
+            sessionID: "session-1",
+            request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
+            waitTimeout: .zero
+        )
+        await backend.waitForStartReview()
+        let (signal, requestSnapshot) = AsyncStream<Void>.makeStream()
+        let received = AsyncGate()
+        let request = Task { @MainActor in
+            let cancel = try await store.cancelReview(
+                jobID: running.jobID, sessionID: "session-1", cancellation: .mcpClient(message: "Stop"),
+                waitTimeout: .seconds(30), endWait: signal
+            )
+            let pending = try await store.awaitReview(
+                sessionID: "session-1", jobID: running.jobID, timeout: .zero, endWait: signal
+            )
+            await received.open()
+            return (cancel, pending)
+        }
+        do {
+            try await backend.waitForInterruptReview(timeout: .seconds(2))
+            await backend.yield(.cancelled("Stop"))
+            try await entered.wait(timeout: .seconds(2), operation: "history write")
+            requestSnapshot.finish()
+            try await received.wait(timeout: .seconds(2), operation: "nonterminal responses")
+        } catch {
+            await release.open()
+            request.cancel()
+            throw error
+        }
+        await release.open()
+        let (cancel, pending) = try await request.value
+        #expect(!cancel.cancelled)
+        #expect(!cancel.core.isTerminal)
+        #expect(!pending.core.isTerminal)
+        let final = try await store.awaitReview(sessionID: "session-1", jobID: running.jobID)
+        #expect(final.core.lifecycle.status == .cancelled)
+    }
+
     @Test func awaitReviewWaitsForTerminalHistoryReceipt() async throws {
         let entered = AsyncGate()
         let release = AsyncGate()

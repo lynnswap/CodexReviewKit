@@ -106,6 +106,11 @@ package func performMCPDomainWork<Success: Sendable>(
             return value
         } catch {
             try Task.checkCancellation()
+            // The SDK drops the response on CancellationError. Store shutdown
+            // can cancel its own work while the client is still waiting.
+            if error is CancellationError, !task.isCancelled {
+                throw CodexReviewAPI.Error.io("Review processing was interrupted. Check the job with review_list.")
+            }
             throw error
         }
     } onCancel: {
