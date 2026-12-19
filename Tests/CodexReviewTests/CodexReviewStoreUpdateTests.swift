@@ -6,6 +6,23 @@ import CodexReviewTesting
 @Suite("Codex runtime updates", .serialized)
 @MainActor
 struct CodexReviewStoreUpdateTests {
+    @Test func failedExternalReloadCanBeRepairedByANewerInstallation() async throws {
+        let backend = TestingCodexReviewStoreBackend(reviewBackend: FakeCodexReviewBackend())
+        let store = CodexReviewStore.makeTestingStore(backend: backend)
+        await store.start()
+        backend.failNextRuntimePreparation(message: "Broken replacement")
+        await #expect(throws: CodexReviewAPI.Error.self) {
+            try await store.beginCodexUpdate(when: .afterCurrentReviews, install: nil).value
+        }
+        #expect(store.shouldRetryCodexRestart(updateAvailable: false))
+        #expect(!store.shouldRetryCodexRestart(updateAvailable: true))
+        var installs = 0
+        try await store.updateCodex(when: .immediately) { installs += 1 }
+        #expect(installs == 1)
+        #expect(store.serverState == .running)
+        await store.stop()
+    }
+
     @Test(arguments: [(false, false), (true, false), (true, true)])
     func explicitUpdateAfterExternalReplacementStillInstalls(duringRestart: Bool, fails: Bool) async throws {
         let backend = TestingCodexReviewStoreBackend(reviewBackend: FakeCodexReviewBackend())
@@ -130,6 +147,7 @@ struct CodexReviewStoreUpdateTests {
         let id = try #require(queuedID)
         #expect(try store.readReview(sessionID: "client", jobID: id).job.core.lifecycle.status == .queued)
         #expect(mcp.stopCallCount == 0)
+        #expect(store.shouldRetryCodexRestart(updateAvailable: true))
         await store.restart()
         #expect(store.serverState == .running)
         #expect(installs == 1)

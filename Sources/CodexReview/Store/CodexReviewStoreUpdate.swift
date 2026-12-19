@@ -25,6 +25,18 @@ extension CodexReviewStore {
         case installing
         case restarting
         case failed(String)
+        case reloadFailed(String)
+    }
+
+    /// Retry a failed installation's restart without running the installer again.
+    /// A newer installer can repair a failed external replacement.
+    @_spi(ApplicationHostSupport) public func shouldRetryCodexRestart(updateAvailable: Bool) -> Bool {
+        guard case .failed = serverState else { return false }
+        switch codexUpdateState {
+        case .failed: return true
+        case .reloadFailed: return !updateAvailable
+        default: return false
+        }
     }
 
     /// Updates Codex and restarts its runtime, preserving MCP sessions and accepted jobs.
@@ -73,6 +85,8 @@ extension CodexReviewStore {
             } catch {
                 if error is CancellationError {
                     codexUpdate = .idle
+                } else if plan.install == nil {
+                    codexUpdate = .reloadFailed(error.localizedDescription)
                 } else {
                     codexUpdate = .failed(error.localizedDescription)
                 }
@@ -240,7 +254,9 @@ extension CodexReviewStore {
     }
 
     package var hasQueuedCodexUpdateRecovery: Bool {
-        if case .failed = codexUpdateState { return reviewStartsAreSuspended }
-        return false
+        switch codexUpdateState {
+        case .failed, .reloadFailed: reviewStartsAreSuspended
+        default: false
+        }
     }
 }

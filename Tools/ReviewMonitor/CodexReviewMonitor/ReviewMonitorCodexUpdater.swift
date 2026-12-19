@@ -104,7 +104,8 @@ final class ReviewMonitorCodexUpdater {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { updateTask = nil }
-            if case .failed = store.codexUpdateState, case .failed = store.serverState {
+            let available = if case .available = checkState { true } else { false }
+            if store.shouldRetryCodexRestart(updateAvailable: available) {
                 await store.start()
                 if stopping == false {
                     if case .failed(let message) = store.serverState {

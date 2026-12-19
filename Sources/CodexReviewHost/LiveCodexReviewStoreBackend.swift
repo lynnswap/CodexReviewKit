@@ -1028,7 +1028,16 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
 
     func runtimeExecutableChanged() async throws -> Bool {
         guard let runtime = activeRuntimeHandle else { return false }
-        let current = try await resolveExecutable()
+        // An upgrade can unlink a previously working launcher before publishing
+        // its replacement. Leave this review queued across that short gap.
+        let current: CodexExecutableIdentity
+        do {
+            current = try await resolveExecutable()
+        } catch is CodexExecutableResolutionError {
+            try await Task.sleep(for: .seconds(1))
+            guard runtime === activeRuntimeHandle else { return false }
+            current = try await resolveExecutable()
+        }
         return runtime === activeRuntimeHandle && current != runtime.executable
     }
 

@@ -337,8 +337,10 @@ final class ReviewMonitorSplitViewController: NSSplitViewController, NSToolbarDe
             return ("Updating", "Codex is being updated. New requests are queued.", false)
         case .restarting:
             return ("Restarting", "Preparing Codex to resume queued reviews.", false)
-        case .failed(let message):
-            if case .failed = store.serverState { return ("Retry", message, true) }
+        case .failed(let message), .reloadFailed(let message):
+            if store.shouldRetryCodexRestart(updateAvailable: uiState.isCodexUpdateAvailable) {
+                return ("Retry", message, true)
+            }
             return uiState.isCodexUpdateAvailable ? ("Update", message, true) : nil
         case .idle:
             return uiState.isCodexUpdateAvailable ? ("Update", "A Codex update is available", true) : nil

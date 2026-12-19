@@ -515,7 +515,7 @@ struct ReviewMonitorUpdateSettingsForm: View {
             Section { Text("The update will start after current reviews finish. New requests are queued.") }
         case .stoppingRuntime, .installing, .restarting:
             Section { Label("Updating Codex…", systemImage: "arrow.triangle.2.circlepath") }
-        case .failed(let message):
+        case .failed(let message), .reloadFailed(let message):
             Section("Last Update Error") { Text(message).foregroundStyle(.secondary) }
         }
     }

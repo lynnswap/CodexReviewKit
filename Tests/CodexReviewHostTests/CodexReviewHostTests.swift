@@ -96,8 +96,8 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
-    @Test(arguments: [false, true])
-    func liveRuntimeUpdatePreservesMCPAndDispatchesQueueOnNewTransport(external: Bool) async throws {
+    @Test(arguments: [(false, false), (true, false), (true, true)])
+    func liveRuntimeUpdatePreservesMCPAndDispatchesQueueOnNewTransport(external: Bool, duringRelink: Bool) async throws {
         let homeURL = try temporaryHome()
         let old = FakeJSONRPCTransport()
         let new = FakeJSONRPCTransport()
@@ -115,11 +115,23 @@ struct CodexReviewHostTests {
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
         }
         try FileManager.default.createSymbolicLink(at: launcher, withDestinationURL: executable)
+        var configuration = CodexExecutableResolver.Configuration.live()
+        if duringRelink {
+            let fileSystem = configuration.fileSystem
+            configuration.fileSystem.isExecutableRegularFile = { url in
+                let exists = fileSystem.isExecutableRegularFile(url)
+                if !exists {
+                    do { try FileManager.default.createSymbolicLink(at: launcher, withDestinationURL: updated) }
+                    catch { Issue.record(error) }
+                }
+                return exists
+            }
+        }
         var transports = [old, new]
         let store = CodexReviewStore.makeLiveStoreForTesting(
             environment: ["HOME": homeURL.path],
             runtimePreferences: .init(codexExecutablePath: launcher.path),
-            codexExecutableResolver: .init(configuration: .live()),
+            codexExecutableResolver: .init(configuration: configuration),
             webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
             mcpHTTPServerFactory: { _, _ in server },
             mcpHTTPServerBindChecker: { _ in },
@@ -132,7 +144,9 @@ struct CodexReviewHostTests {
         await store.start()
         if external {
             try FileManager.default.removeItem(at: launcher)
-            try FileManager.default.createSymbolicLink(at: launcher, withDestinationURL: updated)
+            if !duringRelink {
+                try FileManager.default.createSymbolicLink(at: launcher, withDestinationURL: updated)
+            }
             try FileManager.default.removeItem(at: executable)
         } else {
             store.suspendReviewStarts()
