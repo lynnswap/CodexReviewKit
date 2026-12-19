@@ -455,11 +455,8 @@ public struct ParsedReviewResult: Codable, Sendable, Hashable {
     private static func parseLocation(_ text: String) -> ParsedReviewResult.Finding.Location? {
         var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let delimiter = ["**", "__"].first(where: { text.hasPrefix($0) }) {
-            // A marker following the line number wraps the whole location. For
-            // filename-only emphasis, check the entire span before unwrapping it.
-            // Separate path components can have literal Markdown delimiters.
             let token = text.dropFirst(delimiter.count)
-            if token.hasSuffix(delimiter) || hasEmphasizedPath(text) {
+            if token.hasSuffix(delimiter) || !hasMarkedPathComponent(text, delimiter: delimiter) {
                 text = removingClosingEmphasis(from: token, delimiter: delimiter) ?? text
             }
         }
@@ -473,11 +470,19 @@ public struct ParsedReviewResult: Codable, Sendable, Hashable {
         return parseBareLocation(text)
     }
 
-    private static func hasEmphasizedPath(_ text: String) -> Bool {
-        guard let colon = text.lastIndex(of: ":"),
-              let path = try? AttributedString(markdown: String(text[..<colon])),
-              !path.characters.isEmpty else { return false }
-        return path.runs.allSatisfy { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
+    // Do not pair delimiters across directories when one pair already belongs
+    // to a single component, as in __generated/src/__init__:3. The contents
+    // of a wrapped path (including __init__.py) are literal filename data.
+    private static func hasMarkedPathComponent(_ text: String, delimiter: String) -> Bool {
+        guard let colon = text.lastIndex(of: ":") else { return false }
+        let path = text[..<colon]
+        guard let firstSlash = path.firstIndex(of: "/"), let lastSlash = path.lastIndex(of: "/") else {
+            return false
+        }
+        let first = path[..<firstSlash].dropFirst(delimiter.count)
+        let last = path[path.index(after: lastSlash)...].dropLast(delimiter.count)
+        return (first.hasSuffix(delimiter) && !first.dropLast(delimiter.count).contains(delimiter))
+            || (last.hasPrefix(delimiter) && !last.dropFirst(delimiter.count).contains(delimiter))
     }
 
     private static func parseBareLocation(

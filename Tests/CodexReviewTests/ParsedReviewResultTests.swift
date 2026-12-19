@@ -106,9 +106,14 @@ struct ParsedReviewResultTests {
         **[P1] Fix** — __Sources/__tests__/foo.swift:3__
 
         - [P2] Update — __tests__/__fixtures__:12
+
+        ### [P2] Fix — **src/__init__.py**:12
+
+        [P2] Fix — __src/__init__.py__:12
         """)
         #expect(result.findings.compactMap { $0.location?.path } == [
             "Sources/__tests__/foo.swift", "__tests__/__fixtures__",
+            "src/__init__.py", "src/__init__.py",
         ])
     }
 
