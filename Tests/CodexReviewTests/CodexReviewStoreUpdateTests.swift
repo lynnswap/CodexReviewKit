@@ -6,13 +6,14 @@ import CodexReviewTesting
 @Suite("Codex runtime updates", .serialized)
 @MainActor
 struct CodexReviewStoreUpdateTests {
-    @Test(arguments: [false, true])
-    func explicitUpdateAfterExternalReplacementStillInstalls(duringRestart: Bool) async throws {
+    @Test(arguments: [(false, false), (true, false), (true, true)])
+    func explicitUpdateAfterExternalReplacementStillInstalls(duringRestart: Bool, fails: Bool) async throws {
         let backend = TestingCodexReviewStoreBackend(reviewBackend: FakeCodexReviewBackend())
         let store = CodexReviewStore.makeTestingStore(backend: backend)
         await store.start()
         let release = AsyncGate()
         if duringRestart { backend.holdRuntimePreparation(with: release) }
+        if fails { backend.failNextRuntimePreparation(message: "Replacement failed") }
         store.suspendReviewStarts()
         let queued = try await store.startReview(sessionID: "owner", request: request("queued"), waitTimeout: .zero)
         let replacement = try store.beginCodexUpdate(when: .afterCurrentReviews, install: nil)
@@ -26,6 +27,7 @@ struct CodexReviewStoreUpdateTests {
         try await replacement.value
         try await explicit.value
         #expect(installations == 1)
+        #expect(store.serverState == .running)
         #expect(backend.startRequests.count == (duringRestart ? 3 : 2))
         await store.stop()
     }

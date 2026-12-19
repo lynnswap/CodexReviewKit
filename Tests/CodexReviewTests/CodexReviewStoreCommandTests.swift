@@ -11,6 +11,7 @@ struct CodexReviewStoreCommandTests {
 
     @Test(arguments: [
         "**Review blocked.** The Codex tool host is missing.",
+        "Review blocked.\n\nThe Codex tool host is missing.",
         "**Review blocked.\nThe Codex tool host is missing.**",
         "Review blocked. The command runner is missing `codex-code-mode-host`.",
         "   __Review blocked.__ The tool host is missing.",

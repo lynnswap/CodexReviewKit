@@ -391,7 +391,7 @@ public struct ParsedReviewResult: Codable, Sendable, Hashable {
     private static func removingClosingEmphasis(from token: Substring, delimiter: String) -> String? {
         guard let close = token.range(of: delimiter, options: .backwards) else { return nil }
         let suffix = token[close.upperBound...]
-        guard suffix.isEmpty || suffix.first == ":" else { return nil }
+        guard suffix.isEmpty || (suffix.first == ":" && !suffix.dropFirst().contains(":")) else { return nil }
         return String(token[..<close.lowerBound] + suffix)
     }
 

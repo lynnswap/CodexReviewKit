@@ -68,12 +68,7 @@ extension CodexReviewStore {
                 try await Self.waitForPrecedingRuntimeWork(
                     accountOperations: previousAccountOperations, runtimeTask: previousRuntimeTask
                 )
-                let installed = try await performCodexUpdate(plan)
-                // A manual request can arrive after the replacement executable has
-                // launched. Keep the queue suspended until that installer runs too.
-                if !installed, plan.install != nil {
-                    _ = try await performCodexUpdate(plan)
-                }
+                try await performCodexUpdate(plan)
                 codexUpdate = .idle
             } catch {
                 if error is CancellationError {
@@ -112,7 +107,7 @@ extension CodexReviewStore {
         try Task.checkCancellation()
     }
 
-    private func performCodexUpdate(_ plan: CodexUpdatePlan) async throws -> Bool {
+    private func performCodexUpdate(_ plan: CodexUpdatePlan) async throws {
         // A dispatcher already saving an execution start belongs to the current batch.
         await queuedReviewDispatchTask?.value
         try Task.checkCancellation()
@@ -183,6 +178,19 @@ extension CodexReviewStore {
             throw CodexReviewAPI.Error.io("The Codex runtime changed while waiting to update.")
         }
         await operation.task.value
+        // A manual request can arrive after the reload has launched its executable.
+        // Its installer may repair a failed launch. Keep the queue suspended and
+        // never retry an installer or proceed after a failed process cleanup.
+        if !installed, plan.install != nil, codexUpdate == .restarting, unclosedCodexUpdateRuntime == nil {
+            let reloadFailure = serverState.failureMessage
+            do {
+                try await performCodexUpdate(plan)
+            } catch {
+                guard let reloadFailure else { throw error }
+                throw CodexReviewAPI.Error.io("\(reloadFailure); \(error.localizedDescription)")
+            }
+            return
+        }
         let failures = [installationFailure, serverState.failureMessage].compactMap { $0 }
         if failures.isEmpty == false {
             throw CodexReviewAPI.Error.io(failures.joined(separator: "; "))
@@ -190,7 +198,6 @@ extension CodexReviewStore {
         guard case .running = runtimeState else {
             throw CodexReviewAPI.Error.io("Codex update finished without an available runtime.")
         }
-        return installed
     }
 
     package func resumeReviewsAfterCodexUpdateIfPossible() {

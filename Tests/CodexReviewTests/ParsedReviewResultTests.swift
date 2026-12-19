@@ -469,7 +469,7 @@ struct ParsedReviewResultTests {
 
     @Test(arguments: [
         "Sources/_Factory_.swift", "Sources/**Factory**.swift", "[generated](debug)/Page.swift",
-        "__tests__/__fixtures__", "__generated/src/__init__",
+        "__tests__/__fixtures__", "__generated/src/__init__", "__foo__:Config.swift",
     ])
     func headingKeepsTheLiteralFilename(_ path: String) throws {
         let result = ParsedReviewResult.parse(finalReviewText: "### [P2] Fix fallback — \(path):3 ###")

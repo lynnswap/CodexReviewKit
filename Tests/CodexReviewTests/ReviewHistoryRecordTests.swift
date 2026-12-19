@@ -131,6 +131,7 @@ struct ReviewHistoryRecordTests {
         "~~Review blocked.~~ The rerun succeeded.",
         "[Review blocked.](note.md) was the previous result.",
         "![Review blocked.](old.png) The retry succeeded.",
+        "Review blocked.md for context on previous failures.",
         "`Review blocked.` is an example.",
     ])
     func formattedReferencesDoNotDeclareABlockedReview(_ text: String) throws {

@@ -74,11 +74,13 @@ package struct ReviewFinalResult: Equatable, Sendable {
         let marker = "Review blocked."
         guard let rendered = try? AttributedString(markdown: text),
               rendered.characters.starts(with: marker),
-              let components = rendered.runs.first?.presentationIntent?.components,
-              components.count == 1, case .paragraph = components.first?.kind else { return false }
+              let paragraph = rendered.runs.first?.presentationIntent,
+              paragraph.components.count == 1, case .paragraph = paragraph.components.first?.kind else { return false }
         let end = rendered.characters.index(rendered.startIndex, offsetBy: marker.count)
+        if end != rendered.endIndex, rendered[end...].runs.first?.presentationIntent == paragraph,
+           !rendered.characters[end].isWhitespace { return false }
         return rendered[..<end].runs.allSatisfy { run in
-            run.link == nil && run.imageURL == nil &&
+            run.presentationIntent == paragraph && run.link == nil && run.imageURL == nil &&
                 (run.inlinePresentationIntent ?? []).isSubset(of: [.stronglyEmphasized])
         }
     }
