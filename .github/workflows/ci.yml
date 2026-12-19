@@ -183,12 +183,17 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO
 
+      - name: Install pinned Python in the VM
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && runner.environment == 'self-hosted' }}
+        id: python
+        run: bash scripts/install-ci-python.sh
+
       - name: Test release preparation
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python.outcome != 'failure' }}
         run: python3 -m unittest discover --start-directory scripts/tests --pattern 'test_prepare_release.py' --verbose
 
       - name: Run local build tests
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.python.outcome != 'failure' }}
         timeout-minutes: 2
         run: >-
           python3 -m unittest discover
@@ -198,14 +203,19 @@ jobs:
 
   release-contract-tests:
     name: Release Contract Tests (Xcode 27)
-    # The native signing test builds a DMG with pinned packages from PyPI.
-    runs-on: xcode-27
-    timeout-minutes: 5
+    runs-on: >-
+      ${{ github.repository_id == '1244545898' && github.repository_owner_id == '350999201' &&
+          'xcode-runnerkit-pypi' || 'xcode-27' }}
+    timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Install pinned Python in the VM
+        if: runner.environment == 'self-hosted'
+        run: bash scripts/install-ci-python.sh
 
       - name: Test release signing
         timeout-minutes: 3

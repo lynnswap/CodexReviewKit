@@ -10,7 +10,7 @@ release script.
 
 ```bash
 python3 scripts/prepare_release.py start \
-  --repo lynnswap/CodexReviewKit \
+  --repo lynns-lab/CodexReviewKit \
   --version v1.2.3 \
   --notes-file /path/to/release-notes.md
 ```
@@ -27,7 +27,7 @@ the assets, and publishes the draft.
 
 Save the draft in GitHub with its version, title, notes, prerelease setting,
 and `main` as the target. In the
-[Publish Release workflow](https://github.com/lynnswap/CodexReviewKit/actions/workflows/release.yml),
+[Publish Release workflow](https://github.com/lynns-lab/CodexReviewKit/actions/workflows/release.yml),
 choose **Run workflow** on `main` and enter the draft's tag. An API-created
 draft may also target the workflow's full commit SHA.
 
@@ -45,6 +45,35 @@ version (`v1.2.3-beta.1` becomes `1.2.3`). The run number sets the build version
   unexpected attachments before removing them and retrying.
 - If publication succeeded but confirmation failed, rerun the publication job
   to verify the published assets and tag.
+
+## Self-hosted runners
+
+This repository uses disposable XcodeHomeCloud VMs. Keep at least one
+runner with an updated guest and the following
+[network policy](https://github.com/lynns-lab/XcodeHomeCloud/blob/main/Documentation/NativeHost.md#opt-in-to-package-downloads-and-release-jobs)
+in `~/Library/Application Support/XcodeRunnerKit/PublicVM/Network/1244545898.json`
+on the runner Mac.
+
+```json
+{
+  "ownerID": 350999201,
+  "pypi": true,
+  "release": {
+    "workflow": "release.yml",
+    "branch": "main",
+    "environment": "release-signing"
+  }
+}
+```
+
+DMG builds and signing tests use `xcode-runnerkit-pypi`. The signing and
+publication jobs each request a fresh `xcode-runnerkit-release` VM and
+authorize their own network access with GitHub OIDC. Only the signing job
+uses the protected environment. A queued job needs a runner with its label.
+
+When updating the Python version in `scripts/install-ci-python.sh`, verify the
+macOS arm64 archive with `gh attestation verify ARCHIVE -R astral-sh/python-build-standalone`.
+Pin its SHA-256 digest and test the DMG and signing scripts with that interpreter.
 
 ## One-time signing setup
 
@@ -74,21 +103,21 @@ prompts for the export password.
 
 ```bash
 base64 < /secure/path/DeveloperID.p12 | gh secret set DEVELOPER_ID_P12_BASE64 \
-  --repo lynnswap/CodexReviewKit --env release-signing
+  --repo lynns-lab/CodexReviewKit --env release-signing
 gh secret set DEVELOPER_ID_P12_PASSWORD \
-  --repo lynnswap/CodexReviewKit --env release-signing
+  --repo lynns-lab/CodexReviewKit --env release-signing
 gh secret set NOTARY_API_PRIVATE_KEY \
-  --repo lynnswap/CodexReviewKit --env release-signing < /secure/path/AuthKey.p8
+  --repo lynns-lab/CodexReviewKit --env release-signing < /secure/path/AuthKey.p8
 ```
 
 ## Release build validation
 
-The [Release Build workflow](https://github.com/lynnswap/CodexReviewKit/actions/workflows/release-build.yml)
+The [Release Build workflow](https://github.com/lynns-lab/CodexReviewKit/actions/workflows/release-build.yml)
 runs on pushes to `main`. To start it manually, choose **Run workflow** on
 `main` and enter a label such as `v0.0.0-validation`. The artifact contains
 an unsigned validation DMG with an ad-hoc-signed app, `build-info.json`, and
 `SHA256SUMS` for seven days. For installation, download the notarized DMG from
-the [latest release](https://github.com/lynnswap/CodexReviewKit/releases/latest).
+the [latest release](https://github.com/lynns-lab/CodexReviewKit/releases/latest).
 
 To validate the same packaging locally, use Python 3.10 or newer.
 

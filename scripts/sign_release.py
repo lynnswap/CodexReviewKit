@@ -110,7 +110,10 @@ def preflight(arguments: argparse.Namespace) -> dict[str, str]:
     if not re.fullmatch(r"[0-9a-f]{40}", arguments.source_sha):
         raise ReleaseError("The source SHA must be a full lowercase Git commit SHA.")
     expected_environment = {
-        "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+        "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted",
+        "GITHUB_REPOSITORY_ID": "1244545898", "GITHUB_REPOSITORY_OWNER_ID": "350999201",
+        "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_WORKFLOW_SHA": arguments.source_sha,
+        "GITHUB_WORKFLOW_REF": f"{os.environ.get('GITHUB_REPOSITORY')}/.github/workflows/release.yml@refs/heads/main",
         "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": arguments.source_sha,
     }
     for name, expected in expected_environment.items():
@@ -391,7 +394,7 @@ def notarize(tools: NativeTools, image: Path, credentials: SigningCredentials, c
                       "--issuer", configuration["NOTARY_API_ISSUER_ID"]]
     submitted = tools.run([
         "/usr/bin/xcrun", "notarytool", "submit", str(image), *authentication,
-        "--wait", "--timeout", "30m", "--output-format", "json",
+        "--no-s3-acceleration", "--wait", "--timeout", "30m", "--output-format", "json",
     ], "Submit image for notarization", allow_failure=True, timeout=2100)
     response = parse_json(submitted.stdout)
     diagnostic(tools, "notary-submission.json", {

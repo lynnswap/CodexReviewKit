@@ -12,6 +12,7 @@ on:
       - '!Tools/ReviewMonitor/CodexReviewMonitor/**/*.swift'
       - scripts/build_review_monitor.py
       - scripts/build_dmg.py
+      - scripts/install-ci-python.sh
       - scripts/release-requirements.txt
       - scripts/tests/test_build_review_monitor.py
   push:
@@ -29,7 +30,9 @@ concurrency:
 jobs:
   integration:
     name: Local DMG integration (Xcode 27)
-    runs-on: xcode-27
+    runs-on: >-
+      ${{ github.repository_id == '1244545898' && github.repository_owner_id == '350999201' &&
+          'xcode-runnerkit-pypi' || 'xcode-27' }}
     timeout-minutes: 20
     steps:
       - name: Check out repository
@@ -39,6 +42,10 @@ jobs:
 
       - name: Show Xcode environment
         run: xcodebuild -version
+
+      - name: Install pinned Python in the VM
+        if: runner.environment == 'self-hosted'
+        run: bash scripts/install-ci-python.sh
 
       - name: Run local build integration tests
         working-directory: scripts/tests
