@@ -30,6 +30,10 @@ struct CodexReviewStoreCommandTests {
             }
             try await backend.waitForStartReview(timeout: .seconds(2))
             await backend.yield(.logEntry(kind: .diagnostic, text: toolHostWarning, groupID: nil, replacesGroup: false))
+            await backend.yield(.logEntry(
+                kind: .agentMessage, text: answer, groupID: "review", replacesGroup: true,
+                metadata: .init(sourceType: "exitedReviewMode")
+            ))
             await backend.yield(.logEntry(kind: .agentMessage, text: "Companion", groupID: "final", replacesGroup: true))
             await backend.yield(.completed(
                 summary: "Completed",
@@ -48,6 +52,7 @@ struct CodexReviewStoreCommandTests {
             }
             #expect(job.core.lifecycle.status == .failed)
             #expect(job.core.lifecycle.errorMessage == answer.trimmingCharacters(in: .whitespacesAndNewlines))
+            #expect(logs.filter { $0.kind == .agentMessage || $0.kind == .error }.map(\.kind) == [.error])
             #expect(logs.contains { $0.text == toolHostWarning })
             #expect(!job.core.output.hasFinalReview)
         }

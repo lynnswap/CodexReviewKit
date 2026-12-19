@@ -2053,7 +2053,14 @@ extension CodexReviewStore {
         result finalResult: ReviewFinalResult
     ) {
         guard !job.isTerminal else { return }
-        let suppressed = finalResult.suppressedAgentMessageItemIDs
+        // Host warnings can be broadcast to concurrent reviews. Only the blocked
+        // attempt should fail, even if other turns received the same warning.
+        let parsed = ParsedReviewResult.parse(finalReviewText: finalResult.text)
+        let blocked = parsed.state == .unknown && finalResult.isBlocked
+        var suppressed = finalResult.suppressedAgentMessageItemIDs
+        if blocked, let id = finalResult.source.itemID {
+            suppressed.insert(id)
+        }
         if !suppressed.isEmpty {
             job.replaceLogEntries(job.logEntries.filter { entry in
                 guard entry.kind == .agentMessage, let id = entry.groupID else { return true }
@@ -2064,10 +2071,7 @@ extension CodexReviewStore {
                 job.completedAgentMessageItemIDs.remove(id)
             }
         }
-        // Host warnings can be broadcast to concurrent reviews. Only the blocked
-        // attempt should fail, even if other turns received the same warning.
-        let parsed = ParsedReviewResult.parse(finalReviewText: finalResult.text)
-        if parsed.state == .unknown, finalResult.isBlocked {
+        if blocked {
             job.core.output.lastAgentMessage = finalResult.text
             markReviewFailed(job, message: finalResult.text)
             return
