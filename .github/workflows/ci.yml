@@ -17,22 +17,24 @@ concurrency:
 
 jobs:
   package-tests:
-    name: Swift Package Tests (macOS)
+    name: Package, Monitor and compatibility tests (macOS)
     runs-on: >-
       ${{ github.repository_id == '1244545898' && github.repository_owner_id == '350999201' &&
           'xcode-runnerkit-public' || 'xcode-27' }}
-    timeout-minutes: 20
+    timeout-minutes: 75
     steps:
-      - name: Verify Xcode 27.3 in the public VM
-        if: runner.environment == 'self-hosted'
-        run: xcodebuild -version | grep -Fx 'Xcode 27.3'
-
       - name: Checkout
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Verify Xcode 27.3 in the public VM
+        if: runner.environment == 'self-hosted'
+        run: xcodebuild -version | grep -Fx 'Xcode 27.3'
+
       - name: Show Xcode environment
+        id: setup
         run: |
           xcodebuild -version
           xcodebuild -showsdks
@@ -46,6 +48,7 @@ jobs:
           --disable-automatic-resolution
 
       - name: Verify Swift package test inventory
+        id: inventory
         timeout-minutes: 2
         run: |
           test_list="$RUNNER_TEMP/codex-review-package-tests.txt"
@@ -79,6 +82,7 @@ jobs:
           fi
 
       - name: Run review model tests
+        if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
         timeout-minutes: 3
         run: |
           test_filter='^CodexReviewTests\.'
@@ -91,6 +95,7 @@ jobs:
             --filter "$test_filter"
 
       - name: Run app-server tests
+        if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
         timeout-minutes: 3
         run: |
           test_filter='^CodexReviewAppServerTests\.'
@@ -103,6 +108,7 @@ jobs:
             --filter "$test_filter"
 
       - name: Run host tests
+        if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
         timeout-minutes: 3
         run: |
           test_filter='^CodexReviewHostTests\.'
@@ -115,6 +121,7 @@ jobs:
             --filter "$test_filter"
 
       - name: Run MCP server tests
+        if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
         timeout-minutes: 3
         run: |
           test_filter='^CodexReviewMCPServerTests\.'
@@ -127,6 +134,7 @@ jobs:
             --filter "$test_filter"
 
       - name: Run review UI tests
+        if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
         timeout-minutes: 5
         run: |
           test_filter='^ReviewUITests\.'
@@ -139,6 +147,7 @@ jobs:
             --filter "$test_filter"
 
       - name: Run persistence, transition, and architecture tests
+        if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
         timeout-minutes: 3
         run: |
           test_filter='^(CodexReviewPersistenceTests|TextTransitionsTests|ArchitectureFenceTests)\.'
@@ -150,22 +159,36 @@ jobs:
             --no-parallel \
             --filter "$test_filter"
 
-  local-build-tests:
-    name: Local Build Tests (Xcode 27)
-    runs-on: >-
-      ${{ github.repository_id == '1244545898' && github.repository_owner_id == '350999201' &&
-          'xcode-runnerkit-public' || 'xcode-27' }}
-    timeout-minutes: 15
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - name: Check published MCP compatibility
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 10
+        run: scripts/check-compatibility.sh mcp
+
+      - name: Check published consumer compatibility
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 10
+        run: scripts/check-compatibility.sh consumer
+
+      - name: Run monitor app tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          xcodebuild test \
+            -project Tools/ReviewMonitor/CodexReviewMonitor.xcodeproj \
+            -scheme CodexReviewMonitor \
+            -destination 'platform=macOS,arch=arm64' \
+            -disableAutomaticPackageResolution \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
 
       - name: Test release preparation
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: python3 -m unittest discover --start-directory scripts/tests --pattern 'test_prepare_release.py' --verbose
 
       - name: Run local build tests
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         timeout-minutes: 2
         run: >-
           python3 -m unittest discover
@@ -190,68 +213,3 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/release-tests"
           "$RUNNER_TEMP/release-tests/bin/python3" -m pip install --require-hashes --only-binary=:all: -r scripts/release-requirements.txt
           "$RUNNER_TEMP/release-tests/bin/python3" -m unittest discover --start-directory scripts/tests --pattern 'test_sign_release.py' --verbose
-
-  monitor-tests:
-    name: ReviewMonitor Tests (Xcode 27)
-    runs-on: >-
-      ${{ github.repository_id == '1244545898' && github.repository_owner_id == '350999201' &&
-          'xcode-runnerkit-public' || 'xcode-27' }}
-    timeout-minutes: 15
-    steps:
-      - name: Verify Xcode 27.3 in the public VM
-        if: runner.environment == 'self-hosted'
-        run: xcodebuild -version | grep -Fx 'Xcode 27.3'
-
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Show Xcode environment
-        run: |
-          xcodebuild -version
-          xcodebuild -showsdks
-
-      - name: Run monitor app tests
-        run: |
-          xcodebuild test \
-            -project Tools/ReviewMonitor/CodexReviewMonitor.xcodeproj \
-            -scheme CodexReviewMonitor \
-            -destination 'platform=macOS,arch=arm64' \
-            -disableAutomaticPackageResolution \
-            -onlyUsePackageVersionsFromResolvedFile \
-            -skipMacroValidation \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO
-
-  published-compatibility:
-    name: Published Compatibility (${{ matrix.label }}, Xcode 27)
-    runs-on: >-
-      ${{ github.repository_id == '1244545898' && github.repository_owner_id == '350999201' &&
-          'xcode-runnerkit-public' || 'xcode-27' }}
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - gate: consumer
-            label: Consumer
-          - gate: mcp
-            label: MCP
-    steps:
-      - name: Verify Xcode 27.3 in the public VM
-        if: runner.environment == 'self-hosted'
-        run: xcodebuild -version | grep -Fx 'Xcode 27.3'
-
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Show Xcode environment
-        run: |
-          xcodebuild -version
-          xcodebuild -showsdks
-
-      - name: Run published compatibility gate
-        run: scripts/check-compatibility.sh '${{ matrix.gate }}'
