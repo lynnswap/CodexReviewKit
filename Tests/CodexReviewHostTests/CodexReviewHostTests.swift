@@ -47,6 +47,7 @@ struct CodexReviewHostTests {
         await #expect(throws: HostCloseFailure.injected) {
             try await store.updateCodex(when: .immediately) { installations += 1 }
         }
+        #expect(!store.shouldRetryCodexRestart(updateAvailable: true))
         await store.restart()
         #expect(installations == 0)
         #expect(transports.count == 1)

@@ -5,6 +5,7 @@ extension CodexReviewStore {
     final class CodexUpdatePlan {
         var timing: CodexUpdateTiming
         var install: (@MainActor @Sendable () async throws -> Void)?
+        var installationStarted = false
         var endWait: AsyncStream<Void>.Continuation?
 
         init(timing: CodexUpdateTiming, install: (@MainActor @Sendable () async throws -> Void)?) {
@@ -85,7 +86,7 @@ extension CodexReviewStore {
             } catch {
                 if error is CancellationError {
                     codexUpdate = .idle
-                } else if plan.install == nil {
+                } else if !plan.installationStarted {
                     codexUpdate = .reloadFailed(error.localizedDescription)
                 } else {
                     codexUpdate = .failed(error.localizedDescription)
@@ -148,12 +149,11 @@ extension CodexReviewStore {
         guard applicationShutdownRequested == false else { throw CancellationError() }
         codexUpdate = .stoppingRuntime
         var installationFailure: String?
-        var installed = false
         let installation: @MainActor @Sendable () async -> Void = { [self] in
             if let install = plan.install {
                 codexUpdate = .installing
+                plan.installationStarted = true
                 do { try await install() } catch { installationFailure = error.localizedDescription }
-                installed = true
             }
             codexUpdate = .restarting
         }
@@ -196,7 +196,7 @@ extension CodexReviewStore {
         // A manual request can arrive after the reload has launched its executable.
         // Its installer may repair a failed launch. Keep the queue suspended and
         // never retry an installer or proceed after a failed process cleanup.
-        if !installed, plan.install != nil, codexUpdate == .restarting, unclosedCodexUpdateRuntime == nil {
+        if !plan.installationStarted, plan.install != nil, codexUpdate == .restarting, unclosedCodexUpdateRuntime == nil {
             let reloadFailure = serverState.failureMessage
             do {
                 try await performCodexUpdate(plan)
