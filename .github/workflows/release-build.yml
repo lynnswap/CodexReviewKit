@@ -34,7 +34,9 @@ concurrency:
 jobs:
   unsigned-dmg:
     name: Unsigned Release DMG
-    runs-on: xcode-27
+    runs-on: >-
+      ${{ github.repository_id == '1244545898' && github.repository_owner_id == '350999201' &&
+          'xcode-runnerkit-pypi' || 'xcode-27' }}
     timeout-minutes: 30
     outputs:
       artifact-id: ${{ steps.artifact.outputs.artifact-id }}
@@ -69,6 +71,10 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install pinned Python in the VM
+        if: runner.environment == 'self-hosted'
+        run: bash scripts/install-ci-python.sh
 
       - name: Show build environment
         run: |

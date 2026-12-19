@@ -29,11 +29,14 @@ SUBMISSION = "5e301e35-a541-4b57-898f-c3c0b1d4aa23"
 KEYCHAIN_SEARCH_OUTPUT = b'    "/Library/Keychains/System.keychain"\n    "/Users/test/Library/Keychains/login with spaces.keychain-db"\n'
 KEYCHAIN_SEARCH_PATHS = ["/Library/Keychains/System.keychain", "/Users/test/Library/Keychains/login with spaces.keychain-db"]
 CONFIGURATION = {
-    "GITHUB_REPOSITORY": "lynnswap/CodexReviewKit", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_RUN_NUMBER": "23",
+    "GITHUB_REPOSITORY": "lynns-lab/CodexReviewKit", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_RUN_NUMBER": "23",
     "APPLE_TEAM_ID": TEAM, "NOTARY_API_KEY_ID": "KEY1234567",
     "NOTARY_API_ISSUER_ID": "65ff086e-1830-4f0c-bbf8-3ca6f1eb5c84",
 }
-CI_ENVIRONMENT = {**CONFIGURATION, "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+CI_ENVIRONMENT = {**CONFIGURATION, "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted",
+                  "GITHUB_REPOSITORY_ID": "1244545898", "GITHUB_REPOSITORY_OWNER_ID": "350999201",
+                  "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_WORKFLOW_SHA": "b" * 40,
+                  "GITHUB_WORKFLOW_REF": "lynns-lab/CodexReviewKit/.github/workflows/release.yml@refs/heads/main",
                   "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": "b" * 40}
 TEST_SECRETS = {
     "DEVELOPER_ID_P12_BASE64": base64.b64encode(b"test-owned fake identity").decode(),
@@ -97,7 +100,10 @@ class SigningTests(unittest.TestCase):
                 self.assertEqual(os.environ["DEVELOPER_ID_P12_PASSWORD"], TEST_SECRETS["DEVELOPER_ID_P12_PASSWORD"])
         for name, value in (
             ("GITHUB_REF", "refs/pull/1/merge"), ("GITHUB_REF", "refs/tags/v1.2.3"),
-            ("RUNNER_ENVIRONMENT", "self-hosted"), ("GITHUB_ACTIONS", "false"), ("GITHUB_SHA", "c" * 40),
+            ("GITHUB_WORKFLOW_REF", "lynns-lab/CodexReviewKit/.github/workflows/ci.yml@refs/heads/main"),
+            ("GITHUB_WORKFLOW_SHA", "c" * 40), ("GITHUB_EVENT_NAME", "pull_request_target"),
+            ("GITHUB_REPOSITORY_ID", "1"), ("GITHUB_REPOSITORY_OWNER_ID", "1"),
+            ("RUNNER_ENVIRONMENT", "github-hosted"), ("GITHUB_ACTIONS", "false"), ("GITHUB_SHA", "c" * 40),
         ):
             with self.subTest(name=name), mock.patch.dict(os.environ, {name: value}), mock.patch.object(
                 release, "temporary_credentials",
@@ -370,6 +376,7 @@ class SigningTests(unittest.TestCase):
         self.assertEqual(release.notarize(tools, self.input, credentials, CONFIGURATION), SUBMISSION)
         commands = [call.args[0] for call in tools.run.call_args_list]
         self.assertEqual(commands[0][1:3], ["notarytool", "submit"])
+        self.assertIn("--no-s3-acceleration", commands[0])
         self.assertIn("--wait", commands[0])
         self.assertEqual(commands[0][commands[0].index("--timeout") + 1], "30m")
         self.assertNotIn("--keychain-profile", commands[0])

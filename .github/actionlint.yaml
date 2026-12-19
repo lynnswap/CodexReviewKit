@@ -1,2 +1,2 @@
 self-hosted-runner:
-  labels: [xcode-runnerkit-public, xcode-27]
+  labels: [xcode-runnerkit-public, xcode-runnerkit-pypi, xcode-runnerkit-release, xcode-27]

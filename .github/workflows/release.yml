@@ -18,23 +18,28 @@ concurrency:
 jobs:
   validate:
     name: Validate and Pin Draft Release
+    if: >-
+      github.repository_id == '1244545898' && github.repository_owner_id == '350999201' &&
+      github.ref == 'refs/heads/main'
     permissions:
       contents: write
     outputs:
       release-id: ${{ steps.draft.outputs.release-id }}
       prerelease: ${{ steps.draft.outputs.prerelease }}
-    runs-on: >-
-      ${{ github.repository_id == '1244545898' && github.repository_owner_id == '350999201' &&
-          'xcode-runnerkit-public' || 'ubuntu-24.04' }}
-    timeout-minutes: 5
+    runs-on: xcode-runnerkit-public
+    timeout-minutes: 10
     steps:
       - name: Check out release scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install GitHub CLI in the public VM
-        if: runner.environment == 'self-hosted'
+      - &install-python
+        name: Install pinned Python in the VM
+        run: bash scripts/install-ci-python.sh
+
+      - &install-gh
+        name: Install pinned GitHub CLI in the VM
         working-directory: ${{ runner.temp }}
         run: |
           curl --fail --location --silent --show-error --retry 3 \
@@ -65,7 +70,10 @@ jobs:
   sign:
     name: Sign and Notarize DMG
     needs: [checks, build]
-    runs-on: macos-26
+    runs-on: xcode-runnerkit-release
+    permissions:
+      contents: read
+      id-token: write
     timeout-minutes: 50
     environment: release-signing
     outputs:
@@ -73,10 +81,15 @@ jobs:
       dmg-sha256: ${{ steps.sign.outputs.dmg-sha256 }}
       dmg-filename: ${{ steps.sign.outputs.dmg-filename }}
     steps:
+      - name: Authorize Apple signing and notarization
+        run: xcode-runner host vm authorize-release --signing
+
       - name: Check out trusted signing scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - *install-python
 
       - name: Download this run's validated DMG
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -128,15 +141,23 @@ jobs:
   publish:
     name: Upload Assets and Publish Release
     needs: [validate, sign]
-    runs-on: ubuntu-24.04
+    runs-on: xcode-runnerkit-release
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
     steps:
+      - name: Authorize GitHub Release uploads
+        run: xcode-runner host vm authorize-release
+
+      - *install-gh
+
       - name: Check out trusted release scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - *install-python
 
       - name: Download this run's signed DMG
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
