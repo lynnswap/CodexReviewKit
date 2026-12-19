@@ -60,7 +60,9 @@ restart, choose **Retry** to resume without reinstalling.
 If you update Codex outside the app, ReviewMonitor checks for a replacement
 executable before the next review. It lets active reviews finish before
 switching to the new executable. If that executable fails to start, you
-can retry or install a newer version when one is available.
+can retry or install a newer version when one is available. If an external
+installer is still replacing the launcher, choose **Retry** once it finishes
+to resume the queued reviews.
 
 Automatic installation supports the stable Homebrew cask and standalone
 installations selected through their stable launcher. For other installations,

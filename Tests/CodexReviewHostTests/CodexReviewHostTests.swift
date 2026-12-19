@@ -97,8 +97,10 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
-    @Test(arguments: [(false, false), (true, false), (true, true)])
-    func liveRuntimeUpdatePreservesMCPAndDispatchesQueueOnNewTransport(external: Bool, duringRelink: Bool) async throws {
+    enum Replacement: CaseIterable { case manual, external, relinking, missingUntilRetry }
+
+    @Test(arguments: Replacement.allCases)
+    func liveRuntimeUpdatePreservesMCPAndDispatchesQueueOnNewTransport(replacement: Replacement) async throws {
         let homeURL = try temporaryHome()
         let old = FakeJSONRPCTransport()
         let new = FakeJSONRPCTransport()
@@ -117,7 +119,7 @@ struct CodexReviewHostTests {
         }
         try FileManager.default.createSymbolicLink(at: launcher, withDestinationURL: executable)
         var configuration = CodexExecutableResolver.Configuration.live()
-        if duringRelink {
+        if replacement == .relinking {
             let fileSystem = configuration.fileSystem
             configuration.fileSystem.isExecutableRegularFile = { url in
                 let exists = fileSystem.isExecutableRegularFile(url)
@@ -137,15 +139,15 @@ struct CodexReviewHostTests {
             mcpHTTPServerFactory: { _, _ in server },
             mcpHTTPServerBindChecker: { _ in },
             resolvedTransportFactory: { _, url in
-                let expected = transports.count == 2 || !external ? executable : updated
+                let expected = transports.count == 2 || replacement == .manual ? executable : updated
                 #expect(url == expected.resolvingSymlinksInPath())
                 return try #require(transports.isEmpty ? nil : transports.removeFirst())
             }
         )
         await store.start()
-        if external {
+        if replacement != .manual {
             try FileManager.default.removeItem(at: launcher)
-            if !duringRelink {
+            if replacement == .external {
                 try FileManager.default.createSymbolicLink(at: launcher, withDestinationURL: updated)
             }
             try FileManager.default.removeItem(at: executable)
@@ -155,7 +157,16 @@ struct CodexReviewHostTests {
         let queued = try await store.startReview(
             sessionID: "client", request: .init(cwd: "/tmp/project", target: .uncommittedChanges), waitTimeout: .zero
         )
-        if !external {
+        if replacement == .missingUntilRetry {
+            try #require(await waitUntil(timeout: .seconds(5)) {
+                if case .reloadFailed = store.codexUpdateState { return true }
+                return false
+            })
+            #expect(store.job(id: queued.jobID)?.core.lifecycle.status == .queued)
+            #expect(server.stopCallCount == 0)
+            try FileManager.default.createSymbolicLink(at: launcher, withDestinationURL: updated)
+            await store.start()
+        } else if replacement == .manual {
             try await store.updateCodex(when: .immediately) {
                 #expect(await old.isClosedForTesting())
                 #expect(store.job(id: queued.jobID)?.core.lifecycle.status == .queued)

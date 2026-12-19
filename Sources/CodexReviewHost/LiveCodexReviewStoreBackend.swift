@@ -1035,8 +1035,9 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             current = try await resolveExecutable()
         } catch is CodexExecutableResolutionError {
             try await Task.sleep(for: .seconds(1))
-            guard runtime === activeRuntimeHandle else { return false }
-            current = try await resolveExecutable()
+            // Resolve again during runtime preparation. If the launcher is
+            // still missing, Retry can resume the original queue.
+            return runtime === activeRuntimeHandle
         }
         return runtime === activeRuntimeHandle && current != runtime.executable
     }
