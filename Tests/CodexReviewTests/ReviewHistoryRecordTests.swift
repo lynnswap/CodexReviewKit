@@ -127,6 +127,39 @@ struct ReviewHistoryRecordTests {
         #expect(job.logEntries[0].timestamp == endedAt)
     }
 
+    @Test(arguments: [
+        "~~Review blocked.~~ The rerun succeeded.",
+        "[Review blocked.](note.md) was the previous result.",
+        "![Review blocked.](old.png) The retry succeeded.",
+        "Review blocked.md for context on previous failures.",
+        "`Review blocked.` is an example.",
+    ])
+    func formattedReferencesDoNotDeclareABlockedReview(_ text: String) throws {
+        let result = try ReviewFinalResult(validating: text, source: .backendProvided)
+        #expect(!result.isBlocked)
+    }
+
+    @Test func restoresFindingsMissedByAnOlderParserWithoutChangingTheSavedReview() throws {
+        let text = "[P1] Preserve edits — Editor.swift:7–9"
+        let previous = ParsedReviewResult(
+            state: .unknown, findingCount: nil, findings: [], source: .unrecognizedFindingBlock, parserVersion: 5
+        )
+        let restored = try RestoredReviewRecord(
+            started: AcceptedReviewRecord(
+                id: "old", cwd: "/tmp/project", workspaceSortOrder: 0, sortOrder: 0,
+                target: .uncommittedChanges, model: nil, acceptedAt: .now, startedAt: .now
+            ),
+            terminal: TerminalReviewRecord(
+                id: "old", model: nil, terminal: .completed, endedAt: .now, summary: "Done",
+                canonicalReview: text, parsedResult: PersistedParsedReviewResult(previous)
+            )
+        )
+        let job = restored.recoveringMissedFindings().makeRestoredJob()
+        #expect(job.core.output.reviewResult?.state == .hasFindings)
+        #expect(job.core.output.lastAgentMessage == text)
+        #expect(restored.terminal.parsedResult?.state == .unknown)
+    }
+
     @Test func previousProcessExitRestoresUnknownEndWithoutLiveTimerState() throws {
         let startedAt = Date(timeIntervalSince1970: 1)
         let restored = try RestoredReviewRecord(

@@ -48,6 +48,7 @@ struct ReviewRecordRow: Equatable, Sendable {
     var updatedAt: Double
     var reviewThreadID: String?
     var threadID: String?
+    var recoveryOwnerID: String?
 }
 
 @Table("review_findings")
@@ -794,6 +795,11 @@ enum ReviewHistorySchema {
                 """
             )
             .execute(db)
+        }
+
+        migrator.registerMigration("v7_recover_interrupted_reviews") { db in
+            try #sql("ALTER TABLE \"review_records\" ADD COLUMN \"recoveryOwnerID\" TEXT")
+                .execute(db)
         }
 
         return migrator

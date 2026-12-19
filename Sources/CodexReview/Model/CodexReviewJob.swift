@@ -19,6 +19,7 @@ public final class CodexReviewJob: Identifiable, Hashable {
     public let cwd: String
     package let acceptedAt: Date
     package let origin: CodexReviewJobOrigin
+    private let recoveryOwnerID: String?
     package let target: CodexReviewAPI.Target
     /// This review's unique position in the app's manual order. Higher values sort first.
     ///
@@ -85,6 +86,7 @@ public final class CodexReviewJob: Identifiable, Hashable {
         targetSummary: String,
         target: CodexReviewAPI.Target = .uncommittedChanges,
         origin: CodexReviewJobOrigin? = nil,
+        recoveryOwnerID: String? = nil,
         core: ReviewJobCore,
         pendingCancellationRequest: ReviewCancellationRequestReceipt? = nil,
         logEntries: [ReviewLogEntry]
@@ -94,6 +96,7 @@ public final class CodexReviewJob: Identifiable, Hashable {
         self.cwd = cwd
         self.acceptedAt = acceptedAt
         self.origin = origin ?? .live(sessionID: sessionID)
+        self.recoveryOwnerID = recoveryOwnerID
         self.target = target
         self.sortOrder = sortOrder
         self.targetSummary = targetSummary
@@ -112,6 +115,10 @@ public final class CodexReviewJob: Identifiable, Hashable {
             endedAt: date,
             exitCode: core.lifecycle.exitCode
         )
+    }
+
+    package func isVisible(to sessionID: String) -> Bool {
+        belongs(toLiveSession: sessionID) || recoveryOwnerID == sessionID
     }
 
     package func belongs(toLiveSession sessionID: String) -> Bool {

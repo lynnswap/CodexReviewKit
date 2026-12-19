@@ -37,8 +37,13 @@ On shutdown it drains admitted requests and closes open subscription streams
 before the SDK server stops.
 
 Tool calls use a hash of the client's review key as the store's owner ID.
-Reconnecting with the same key preserves access to live jobs. Restored
-history is visible only in the app.
+SQLite keeps this ID while a job is queued or running. A normal terminal
+write clears it. If the process exits before that write, the next launch
+records the interruption and keeps the ID so the client can see what happened.
+Rows created before this change have no owner ID and stay private to the app.
+
+The app retries parsing older, unrecognized reviews when it restores them.
+It displays any recovered findings without rewriting the saved review.
 
 ## Codex updates
 
@@ -47,6 +52,11 @@ listener open and queues new reviews while an update is pending. It drains or
 cancels active reviews according to the user's choice, waits for cleanup,
 and stops the old app-server before running the installer. Queued reviews
 resume in acceptance order once the replacement runtime is ready.
+
+Before dispatching each queued review, the host resolves the Codex executable
+again. If an external installer replaced it, the store waits for active
+reviews and restarts the runtime with the new executable. The listener stays
+open throughout the restart.
 
 To exercise this flow in Xcode, set `REVIEW_MONITOR_SIMULATE_CODEX_UPDATE=1`
 with `REVIEW_MONITOR_MOCK_JOBS` and `REVIEW_MONITOR_REVIEW_MODE` disabled. The

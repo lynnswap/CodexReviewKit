@@ -77,6 +77,46 @@ struct CodexReviewMCPServerTests {
         #expect(defaultRead.rawLogText == allRead.rawLogText)
     }
 
+    @Test func onlyOriginalClientCanFindAndAwaitAnInterruptedReviewAfterRestart() async throws {
+        let store = CodexReviewStore.makeTestingStore(
+            backend: TestingCodexReviewStoreBackend(reviewBackend: FakeCodexReviewBackend())
+        )
+        let record = try RestoredReviewRecord(
+            started: .init(
+                id: "orphan", recoveryOwnerID: "owner", cwd: "/tmp/project",
+                workspaceSortOrder: 0, sortOrder: 0, target: .uncommittedChanges,
+                model: nil, acceptedAt: .distantPast
+            ),
+            terminal: .init(
+                id: "orphan", model: nil, terminal: .interrupted(.previousProcessExit),
+                endedAt: nil, summary: "Interrupted", canonicalReview: nil, parsedResult: nil
+            )
+        )
+        store.loadForTesting(
+            serverState: .running, workspaces: [.init(cwd: "/tmp/project")], jobs: [record.makeRestoredJob()]
+        )
+        let server = CodexReviewMCPServer(store: store)
+        for client in ["owner", "other"] {
+            let response = try await server.handle(.reviewList(
+                sessionID: client, cwd: nil, statuses: [.failed], limit: nil
+            ))
+            guard case .reviewList(let list) = response else {
+                Issue.record("Expected reviewList response")
+                return
+            }
+            #expect(list.items.map(\.jobID) == (client == "owner" ? ["orphan"] : []))
+        }
+        let result = try await server.handle(.reviewAwait(sessionID: "owner", jobID: "orphan", waitTimeout: .zero))
+        guard case .reviewSnapshot(let job) = result else {
+            Issue.record("Expected a review snapshot")
+            return
+        }
+        #expect(job.core.lifecycle.terminal == .interrupted(.previousProcessExit))
+        await #expect(throws: CodexReviewAPI.Error.self) {
+            try await server.handle(.reviewAwait(sessionID: "other", jobID: "orphan", waitTimeout: .zero))
+        }
+    }
+
     @Test func restoredJobRejectsMatchingSessionString() async throws {
         let store = CodexReviewStore.makeTestingStore(
             backend: TestingCodexReviewStoreBackend(

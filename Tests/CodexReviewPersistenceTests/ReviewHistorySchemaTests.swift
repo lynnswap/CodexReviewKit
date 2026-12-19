@@ -105,6 +105,7 @@ struct ReviewHistorySchemaTests {
             "updatedAt",
             "reviewThreadID",
             "threadID",
+            "recoveryOwnerID",
         ])
         #expect(findingColumns == [
             "id",
@@ -323,7 +324,7 @@ struct ReviewHistorySchemaTests {
                   "cancellationMessage", "terminalMessage", "endedAt", "summary",
                   "canonicalReview", "parsedState", "parsedFindingCount", "parsedSource",
                   "parserVersion", "terminalCommittedAt", "createdAt", "updatedAt",
-                  NULL AS "reviewThreadID", NULL AS "threadID"
+                  NULL AS "reviewThreadID", NULL AS "threadID", NULL AS "recoveryOwnerID"
                 FROM "review_records"
                 """,
                 as: ReviewRecordRow.self

@@ -14,6 +14,7 @@ package struct ReviewHistoryRecordError: LocalizedError, Sendable, Equatable {
 
 package struct AcceptedReviewRecord: Sendable, Hashable {
     package var id: String
+    package var recoveryOwnerID: String?
     package var cwd: String
     package var workspaceMetadata: ReviewWorkspaceMetadata?
     package var workspaceSortOrder: Double
@@ -25,6 +26,7 @@ package struct AcceptedReviewRecord: Sendable, Hashable {
 
     package init(
         id: String,
+        recoveryOwnerID: String? = nil,
         cwd: String,
         workspaceMetadata: ReviewWorkspaceMetadata? = nil,
         workspaceSortOrder: Double,
@@ -52,6 +54,7 @@ package struct AcceptedReviewRecord: Sendable, Hashable {
             throw ReviewHistoryRecordError("Persisted review ordering must be finite.")
         }
         self.id = id
+        self.recoveryOwnerID = recoveryOwnerID
         self.cwd = cwd
         self.workspaceMetadata = workspaceMetadata
         self.workspaceSortOrder = workspaceSortOrder
@@ -228,6 +231,16 @@ package struct RestoredReviewRecord: Sendable, Hashable {
         self.terminal = terminal
     }
 
+    func recoveringMissedFindings() -> Self {
+        guard let previous = terminal.parsedResult, previous.state == .unknown,
+              previous.parserVersion < ParsedReviewResult.currentParserVersion else { return self }
+        let result = ParsedReviewResult.parse(finalReviewText: terminal.canonicalReview)
+        guard result.state == .hasFindings else { return self }
+        var restored = self
+        restored.terminal.parsedResult = PersistedParsedReviewResult(result)
+        return restored
+    }
+
     @MainActor
     package func makeRestoredJob() -> CodexReviewJob {
         let core = ReviewJobCore(
@@ -248,6 +261,7 @@ package struct RestoredReviewRecord: Sendable, Hashable {
             targetSummary: started.target.displaySummary,
             target: started.target,
             origin: .restoredHistory,
+            recoveryOwnerID: terminal.terminal == .interrupted(.previousProcessExit) ? started.recoveryOwnerID : nil,
             core: core,
             logEntries: terminal.compactLogEntries(startedAt: started.startedAt ?? started.acceptedAt)
         )

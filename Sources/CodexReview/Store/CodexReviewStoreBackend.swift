@@ -32,6 +32,8 @@ package protocol CodexReviewStoreBackend: CodexReviewSettingsBackend, Sendable {
     var mcpServerLifecycle: any MCPServerLifecycleOwner { get }
 
     func attachStore(_ store: CodexReviewStore)
+    func runtimeExecutableChanged() async throws -> Bool
+    func confirmFailedPreparationClosed() async throws
     func prepareRuntime(
         generation: ReviewRuntimeGeneration,
         purpose: ReviewRuntimeTransitionPurpose
@@ -86,6 +88,9 @@ package protocol CodexReviewStoreBackend: CodexReviewSettingsBackend, Sendable {
 }
 
 extension CodexReviewStoreBackend {
+    package func runtimeExecutableChanged() async throws -> Bool { false }
+    package func confirmFailedPreparationClosed() async throws {}
+
     package var shutdownCleanupTimeout: Duration { .seconds(2) }
     package var handlesActiveReviewStopCleanup: Bool {
         false

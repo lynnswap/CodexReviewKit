@@ -6,6 +6,49 @@ import CodexReviewTesting
 @Suite("Codex runtime updates", .serialized)
 @MainActor
 struct CodexReviewStoreUpdateTests {
+    @Test func failedExternalReloadCanBeRepairedByANewerInstallation() async throws {
+        let backend = TestingCodexReviewStoreBackend(reviewBackend: FakeCodexReviewBackend())
+        let store = CodexReviewStore.makeTestingStore(backend: backend)
+        await store.start()
+        backend.failNextRuntimePreparation(message: "Broken replacement")
+        await #expect(throws: CodexReviewAPI.Error.self) {
+            try await store.beginCodexUpdate(when: .afterCurrentReviews, install: nil).value
+        }
+        #expect(store.shouldRetryCodexRestart(updateAvailable: false))
+        #expect(!store.shouldRetryCodexRestart(updateAvailable: true))
+        var installs = 0
+        try await store.updateCodex(when: .immediately) { installs += 1 }
+        #expect(installs == 1)
+        #expect(store.serverState == .running)
+        await store.stop()
+    }
+
+    @Test(arguments: [(false, false), (true, false), (true, true)])
+    func explicitUpdateAfterExternalReplacementStillInstalls(duringRestart: Bool, fails: Bool) async throws {
+        let backend = TestingCodexReviewStoreBackend(reviewBackend: FakeCodexReviewBackend())
+        let store = CodexReviewStore.makeTestingStore(backend: backend)
+        await store.start()
+        let release = AsyncGate()
+        if duringRestart { backend.holdRuntimePreparation(with: release) }
+        if fails { backend.failNextRuntimePreparation(message: "Replacement failed") }
+        store.suspendReviewStarts()
+        let queued = try await store.startReview(sessionID: "owner", request: request("queued"), waitTimeout: .zero)
+        let replacement = try store.beginCodexUpdate(when: .afterCurrentReviews, install: nil)
+        var installations = 0
+        if duringRestart { await backend.waitForRuntimePreparation() }
+        let explicit = try store.beginCodexUpdate(when: .immediately) {
+            #expect(store.job(id: queued.jobID)?.core.lifecycle.status == .queued)
+            installations += 1
+        }
+        await release.open()
+        try await replacement.value
+        try await explicit.value
+        #expect(installations == 1)
+        #expect(store.serverState == .running)
+        #expect(backend.startRequests.count == (duringRestart ? 3 : 2))
+        await store.stop()
+    }
+
     @Test func deferredUpdateWaitsForCleanupAndRetainsQueuedCalls() async throws {
         let reviews = FakeCodexReviewBackend()
         let mcp = TestingMCPServerLifecycleOwner()
@@ -104,6 +147,7 @@ struct CodexReviewStoreUpdateTests {
         let id = try #require(queuedID)
         #expect(try store.readReview(sessionID: "client", jobID: id).job.core.lifecycle.status == .queued)
         #expect(mcp.stopCallCount == 0)
+        #expect(store.shouldRetryCodexRestart(updateAvailable: true))
         await store.restart()
         #expect(store.serverState == .running)
         #expect(installs == 1)
@@ -159,7 +203,8 @@ struct CodexReviewStoreUpdateTests {
         #expect(store.job(id: queued.jobID)?.core.lifecycle.status == .cancelled)
     }
 
-    @Test func immediateUpdateCancelsExecutingReviewButKeepsQueuedReview() async throws {
+    @Test(arguments: [false, true])
+    func immediateUpdateCancelsExecutingReviewButKeepsQueuedReview(duringReload: Bool) async throws {
         let reviews = FakeCodexReviewBackend()
         await reviews.holdStartReview(with: AsyncGate())
         let backend = TestingCodexReviewStoreBackend(reviewBackend: reviews)
@@ -167,6 +212,10 @@ struct CodexReviewStoreUpdateTests {
         await store.start()
         let active = Task { try await store.startReview(sessionID: "owner", request: request("active")) }
         try await reviews.waitForStartReview(timeout: .seconds(2))
+        if duringReload {
+            _ = try store.beginCodexUpdate(when: .afterCurrentReviews, install: nil)
+            try #require(await waitUntil { store.currentUpdate?.plan.endWait != nil })
+        }
         var queuedID: String?
         try await store.updateCodex(when: .immediately) {
             queuedID = try await store.startReview(sessionID: "owner", request: request("queued"), waitTimeout: .zero).jobID
@@ -257,7 +306,8 @@ struct CodexReviewStoreUpdateTests {
         await store.stop()
     }
 
-    @Test func failedRuntimeDuringDeferredUpdateDoesNotDiscardQueuedJobs() async throws {
+    @Test(arguments: [false, true])
+    func failedRuntimeDuringDeferredUpdateDoesNotDiscardQueuedJobs(external: Bool) async throws {
         let reviews = FakeCodexReviewBackend()
         let mcp = TestingMCPServerLifecycleOwner()
         let backend = TestingCodexReviewStoreBackend(reviewBackend: reviews, mcpServerLifecycle: mcp)
@@ -267,13 +317,18 @@ struct CodexReviewStoreUpdateTests {
         let active = Task { try await store.startReview(sessionID: "owner", request: request("active")) }
         try await reviews.waitForStartReview(timeout: .seconds(2))
         var installs = 0
-        let update = Task { try await store.updateCodex(when: .afterCurrentReviews) { installs += 1 } }
+        let update: Task<Void, any Error>
+        if external {
+            update = try store.beginCodexUpdate(when: .afterCurrentReviews, install: nil)
+        } else {
+            update = try store.beginCodexUpdate(when: .afterCurrentReviews) { installs += 1 }
+        }
         try #require(await waitUntil { store.codexUpdateState == .waitingForReviews })
         let queued = try await store.startReview(sessionID: "owner", request: request("queued"), waitTimeout: .zero)
         #expect(store.requestRuntimeFailure(handle: runtime, cause: "process exited"))
         await reviews.finishEvents(throwing: UpdateTestError.install)
         try await update.value
-        #expect(installs == 1)
+        #expect(installs == (external ? 0 : 1))
         #expect(try await active.value.core.lifecycle.terminal == .interrupted(.transport(message: "process exited")))
         #expect(store.job(id: queued.jobID)?.isTerminal == false)
         #expect(mcp.stopCallCount == 0)

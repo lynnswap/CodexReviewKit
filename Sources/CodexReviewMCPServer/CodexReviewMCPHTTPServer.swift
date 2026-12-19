@@ -103,7 +103,7 @@ package extension CodexReviewMCPHTTPServer {
         package func url(boundPort: Int? = nil) -> URL {
             var components = URLComponents()
             components.scheme = "http"
-            components.host = host
+            components.host = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
             components.port = boundPort ?? port
             components.path = endpoint
             return components.url!
@@ -196,7 +196,7 @@ package actor CodexReviewMCPHTTPServer {
 
     private final class RunningGeneration: @unchecked Sendable {
         let id: UInt64
-        let listener: any Channel
+        let listeners: [any Channel]
         let eventLoopGroup: MultiThreadedEventLoopGroup
         let server: Server
         let transport: StatelessHTTPServerTransport
@@ -207,7 +207,7 @@ package actor CodexReviewMCPHTTPServer {
 
         init(
             id: UInt64,
-            listener: any Channel,
+            listeners: [any Channel],
             eventLoopGroup: MultiThreadedEventLoopGroup,
             server: Server,
             transport: StatelessHTTPServerTransport,
@@ -215,7 +215,7 @@ package actor CodexReviewMCPHTTPServer {
             networkResources: MCPHTTPNetworkResourceOwner
         ) {
             self.id = id
-            self.listener = listener
+            self.listeners = listeners
             self.eventLoopGroup = eventLoopGroup
             self.server = server
             self.transport = transport
@@ -282,6 +282,26 @@ package actor CodexReviewMCPHTTPServer {
         configuration.endpoint
     }
 
+    // A single NIO bind resolves only one address. Keep the channels together
+    // so preflight, startup rollback and shutdown cover the same loopbacks.
+    private static func bind(
+        _ bootstrap: ServerBootstrap,
+        configuration: Configuration,
+        listeners: inout [any Channel]
+    ) async throws {
+        let hosts = configuration.host.lowercased() == "localhost" ? ["127.0.0.1", "::1"] : [configuration.host]
+        for host in hosts {
+            let port = listeners.first?.localAddress?.port ?? configuration.port
+            do {
+                let channel = try await bootstrap.bind(host: host, port: port).get()
+                listeners.append(channel)
+            } catch let error as IOError where hosts.count > 1 &&
+                (error.errnoCode == EAFNOSUPPORT || error.errnoCode == EADDRNOTAVAIL) {
+                if host == hosts.last && listeners.isEmpty { throw error }
+            }
+        }
+    }
+
     package static func checkBind(
         configuration: CodexReviewMCPHTTPServer.Configuration
     ) async throws {
@@ -296,14 +316,13 @@ package actor CodexReviewMCPHTTPServer {
             .childChannelOption(ChannelOptions.maxMessagesPerRead, value: 1)
             .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
 
+        var listeners: [any Channel] = []
         do {
-            let channel = try await bootstrap.bind(
-                host: configuration.host,
-                port: configuration.port
-            ).get()
-            try? await channel.close()
+            try await bind(bootstrap, configuration: configuration, listeners: &listeners)
+            for listener in listeners { try? await listener.close() }
             try? await group.shutdownGracefully()
         } catch {
+            for listener in listeners { try? await listener.close() }
             try? await group.shutdownGracefully()
             throw CodexReviewMCPHTTPServer.Error.classifyStartError(
                 error,
@@ -395,17 +414,13 @@ package actor CodexReviewMCPHTTPServer {
             boundedReviewWaitDuration: configuration.boundedReviewWaitDuration,
             networkResources: networkResources
         )
-        var listener: (any Channel)?
+        var listeners: [any Channel] = []
         do {
             try Task.checkCancellation()
-            let channel = try await bootstrap.bind(
-                host: configuration.host,
-                port: configuration.port
-            ).get()
-            listener = channel
+            try await Self.bind(bootstrap, configuration: configuration, listeners: &listeners)
             await startCompletionGate.waitIfNeeded()
             try Task.checkCancellation()
-            let actualPort = channel.localAddress?.port
+            let actualPort = listeners.first?.localAddress?.port
             let transport = StatelessHTTPServerTransport(
                 validators: validators(port: actualPort ?? configuration.port),
                 keepAliveInterval: configuration.keepAliveInterval
@@ -413,7 +428,7 @@ package actor CodexReviewMCPHTTPServer {
             try await server.start(transport: transport)
             return .success(RunningGeneration(
                 id: id,
-                listener: channel,
+                listeners: listeners,
                 eventLoopGroup: group,
                 server: server,
                 transport: transport,
@@ -423,7 +438,7 @@ package actor CodexReviewMCPHTTPServer {
         } catch {
             var failures: [LifecycleError.Failure] = []
             let closingNetworkResources = networkResources.beginServerStopDrain()
-            if let listener {
+            for listener in listeners {
                 do {
                     try await listener.close()
                 } catch {
@@ -432,9 +447,9 @@ package actor CodexReviewMCPHTTPServer {
                         message: error.localizedDescription
                     ))
                 }
-                if let listenerFailure = consumeListenerCloseFailureForTesting() {
-                    failures.append(listenerFailure)
-                }
+            }
+            if !listeners.isEmpty, let listenerFailure = consumeListenerCloseFailureForTesting() {
+                failures.append(listenerFailure)
             }
             await closingNetworkResources.waitUntilClosed()
             await server.stop()
@@ -635,17 +650,19 @@ package actor CodexReviewMCPHTTPServer {
         if let listenerCloseTask = resources.listenerCloseTask {
             return listenerCloseTask
         }
-        let listener = resources.listener
+        let listeners = resources.listeners
         let injectedFailure = consumeListenerCloseFailureForTesting()
         let task = Task<StoppingGenerationResult, Never> {
             var failures: [LifecycleError.Failure] = []
-            do {
-                try await listener.close()
-            } catch {
-                failures.append(.init(
-                    resource: .listener,
-                    message: error.localizedDescription
-                ))
+            for listener in listeners {
+                do {
+                    try await listener.close()
+                } catch {
+                    failures.append(.init(
+                        resource: .listener,
+                        message: error.localizedDescription
+                    ))
+                }
             }
             if let injectedFailure {
                 failures.append(injectedFailure)

@@ -93,7 +93,8 @@ public final class CodexReviewStore {
     @_spi(ApplicationHostSupport) public var codexUpdateState: CodexUpdateState { codexUpdate }
     @ObservationIgnored package var codexUpdateRuntimeFailure: String?
     @ObservationIgnored package var pendingRuntimeStopCount = 0
-    @ObservationIgnored package var codexUpdateTask: Task<Void, any Error>?
+    @ObservationIgnored var currentUpdate: (plan: CodexUpdatePlan, task: Task<Void, any Error>)?
+    package var codexUpdateTask: Task<Void, any Error>? { currentUpdate?.task }
     @ObservationIgnored package var runtimeAccountOperations: [UUID: Task<Void, any Error>] = [:]
     @ObservationIgnored package var unclosedCodexUpdateRuntime: PreparedRuntime?
 

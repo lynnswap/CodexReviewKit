@@ -265,6 +265,53 @@ struct CodexReviewMCPHTTPServerTests {
         #expect(denied?.statusCode == 421)
     }
 
+    private func canBindLoopback(_ host: String) async throws -> Bool {
+        do {
+            try await CodexReviewMCPHTTPServer.checkBind(configuration: .init(host: host, port: 0))
+            return true
+        } catch let error as IOError where error.errnoCode == EAFNOSUPPORT || error.errnoCode == EADDRNOTAVAIL {
+            return false
+        }
+    }
+
+    @Test func localhostServesBothLoopbacksOnOnePortAndReleasesBoth() async throws {
+        let server = makeHTTPServer(configuration: .init(port: 0))
+        try await server.start()
+        let port = try #require(await server.url.port)
+        do {
+            for host in ["127.0.0.1", "::1"] {
+                guard try await canBindLoopback(host) else { continue }
+                let address = host == "::1" ? "[::1]" : host
+                let endpoint = try #require(URL(string: "http://\(address):\(port)/mcp"))
+                let data = try await postJSONRPCData(
+                    endpoint: endpoint, key: UUID(), bodyData: makeToolsListBody(id: 1)
+                )
+                #expect(try decodeJSON(from: data)["result"] != nil)
+            }
+        } catch {
+            try await server.stop()
+            throw error
+        }
+        try await server.stop()
+        try await CodexReviewMCPHTTPServer.checkBind(configuration: .init(port: port))
+    }
+
+    @Test func localhostRollsBackIPv4WhenIPv6IsInUse() async throws {
+        guard try await canBindLoopback("::1"), try await canBindLoopback("127.0.0.1") else { return }
+        let ipv6 = makeHTTPServer(configuration: .init(host: "::1", port: 0))
+        try await ipv6.start()
+        let port = try #require(await ipv6.url.port)
+        let configuration = CodexReviewMCPHTTPServer.Configuration(port: port)
+        let expected = CodexReviewMCPHTTPServer.Error.addressInUse(host: "localhost", port: port)
+        await #expect(throws: expected) {
+            try await CodexReviewMCPHTTPServer.checkBind(configuration: configuration)
+        }
+        let server = makeHTTPServer(configuration: configuration)
+        await #expect(throws: expected) { try await server.start() }
+        try await ipv6.stop()
+        try await CodexReviewMCPHTTPServer.checkBind(configuration: configuration)
+    }
+
     @Test func streamableHTTPClassifiesAddressInUseBindError() {
         let configuration = CodexReviewMCPHTTPServer.Configuration(
             host: "127.0.0.1",

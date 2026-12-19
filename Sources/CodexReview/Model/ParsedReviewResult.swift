@@ -47,7 +47,7 @@ public struct ParsedReviewResult: Codable, Sendable, Hashable {
         }
     }
 
-    public static let currentParserVersion = 5
+    public static let currentParserVersion = 6
 
     public var state: State
     public var findingCount: Int?
@@ -382,19 +382,17 @@ public struct ParsedReviewResult: Codable, Sendable, Hashable {
             rendered[$0].runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
         } ?? false
         let headingContent = raw.drop(while: { $0 == "#" }).drop(while: \.isWhitespace)
-        let delimiter = ["**", "__"].first { delimiter in
-            titleOpensStrong ? headingContent.hasPrefix(delimiter) : source.hasPrefix(delimiter)
-        }
-        if let delimiter {
-            let token = !titleOpensStrong && source.hasPrefix(delimiter) ? source.dropFirst(2) : source[...]
-            if let close = token.range(of: delimiter, options: .backwards) {
-                let suffix = token[close.upperBound...]
-                if suffix.isEmpty || suffix.first == ":" {
-                    source = String(token[..<close.lowerBound] + suffix)
-                }
-            }
+        if titleOpensStrong, let delimiter = ["**", "__"].first(where: { headingContent.hasPrefix($0) }) {
+            source = removingClosingEmphasis(from: source[...], delimiter: delimiter) ?? source
         }
         return title + " — " + source
+    }
+
+    private static func removingClosingEmphasis(from token: Substring, delimiter: String) -> String? {
+        guard let close = token.range(of: delimiter, options: .backwards) else { return nil }
+        let suffix = token[close.upperBound...]
+        guard suffix.isEmpty || (suffix.first == ":" && !suffix.dropFirst().contains(":")) else { return nil }
+        return String(token[..<close.lowerBound] + suffix)
     }
 
     private static func isCurrentFindingCandidate(
@@ -455,7 +453,13 @@ public struct ParsedReviewResult: Codable, Sendable, Hashable {
     }
 
     private static func parseLocation(_ text: String) -> ParsedReviewResult.Finding.Location? {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let delimiter = ["**", "__"].first(where: { text.hasPrefix($0) }) {
+            let token = text.dropFirst(delimiter.count)
+            if token.hasSuffix(delimiter) || !hasMarkedPathComponent(text, delimiter: delimiter) {
+                text = removingClosingEmphasis(from: token, delimiter: delimiter) ?? text
+            }
+        }
         if hasCompleteMarkdownLinkShape(text) {
             return parseMarkdownLinkLocation(text)
         }
@@ -464,6 +468,23 @@ public struct ParsedReviewResult: Codable, Sendable, Hashable {
             return nil
         }
         return parseBareLocation(text)
+    }
+
+    // Do not pair delimiters across directories when one pair already belongs
+    // to a single component, as in __generated/src/__init__:3. The contents
+    // of a wrapped path (including __init__.py) are literal filename data.
+    private static func hasMarkedPathComponent(_ text: String, delimiter: String) -> Bool {
+        guard let colon = text.lastIndex(of: ":") else { return false }
+        let path = text[..<colon]
+        guard let firstSlash = path.firstIndex(of: "/"), let lastSlash = path.lastIndex(of: "/") else {
+            // A bare __name__ is also a valid filename. Keep it literal unless
+            // the emphasis includes the line number.
+            return delimiter == "__"
+        }
+        let first = path[..<firstSlash].dropFirst(delimiter.count)
+        let last = path[path.index(after: lastSlash)...].dropLast(delimiter.count)
+        return (first.hasSuffix(delimiter) && !first.dropLast(delimiter.count).contains(delimiter))
+            || (last.hasPrefix(delimiter) && !last.dropFirst(delimiter.count).contains(delimiter))
     }
 
     private static func parseBareLocation(
@@ -476,7 +497,9 @@ public struct ParsedReviewResult: Codable, Sendable, Hashable {
         let path = String(text[..<colonIndex])
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let rangeText = String(text[text.index(after: colonIndex)...])
-        let parts = rangeText.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let parts = rangeText.split(maxSplits: 1, omittingEmptySubsequences: false) {
+            $0 == "-" || $0 == "–"
+        }
         guard let startText = parts.first,
               let startLine = Int(startText),
               let endLine = parts.count == 1 ? startLine : Int(parts[1]),
@@ -520,7 +543,7 @@ public struct ParsedReviewResult: Codable, Sendable, Hashable {
         _ text: String
     ) -> ParsedReviewResult.Finding.Location? {
         guard let link = parseSimpleMarkdownLink(text),
-              let destinationLocation = parseBareLocation(link.destination),
+              let destinationLocation = parseLinkDestination(link.destination),
               let destinationPath = parseLocalFilePath(destinationLocation.path),
               hasURIScheme(destinationPath) == false,
               markdownLinkLabel(
@@ -537,6 +560,20 @@ public struct ParsedReviewResult: Codable, Sendable, Hashable {
             startLine: destinationLocation.startLine,
             endLine: destinationLocation.endLine
         )
+    }
+
+    private static func parseLinkDestination(_ destination: String) -> Finding.Location? {
+        guard let fragment = destination.firstIndex(of: "#") else {
+            return parseBareLocation(destination)
+        }
+        let anchor = destination[fragment...]
+        guard let match = anchor.wholeMatch(of: /#L([0-9]+)(?:-L([0-9]+))?/),
+              let first = Int(match.1),
+              let last = Int(match.2 ?? match.1),
+              first > 0, last >= first else { return nil }
+        let path = String(destination[..<fragment])
+        guard !path.isEmpty else { return nil }
+        return .init(path: path, startLine: first, endLine: last)
     }
 
     private static func markdownLinkLabel(

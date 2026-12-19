@@ -1,6 +1,19 @@
 import Foundation
 
 extension CodexReviewStore {
+    @MainActor
+    final class CodexUpdatePlan {
+        var timing: CodexUpdateTiming
+        var install: (@MainActor @Sendable () async throws -> Void)?
+        var installationStarted = false
+        var endWait: AsyncStream<Void>.Continuation?
+
+        init(timing: CodexUpdateTiming, install: (@MainActor @Sendable () async throws -> Void)?) {
+            self.timing = timing
+            self.install = install
+        }
+    }
+
     @_spi(ApplicationHostSupport) public enum CodexUpdateTiming: Sendable {
         case afterCurrentReviews
         case immediately
@@ -13,6 +26,18 @@ extension CodexReviewStore {
         case installing
         case restarting
         case failed(String)
+        case reloadFailed(String)
+    }
+
+    /// Retry a failed installation's restart without running the installer again.
+    /// A newer installer can repair a failed external replacement.
+    @_spi(ApplicationHostSupport) public func shouldRetryCodexRestart(updateAvailable: Bool) -> Bool {
+        guard case .failed = serverState else { return false }
+        switch codexUpdateState {
+        case .failed: return true
+        case .reloadFailed: return !updateAvailable
+        default: return false
+        }
     }
 
     /// Updates Codex and restarts its runtime, preserving MCP sessions and accepted jobs.
@@ -23,9 +48,20 @@ extension CodexReviewStore {
         when timing: CodexUpdateTiming,
         install: @escaping @MainActor @Sendable () async throws -> Void
     ) async throws {
-        if let task = codexUpdateTask {
-            try await task.value
-            return
+        try await beginCodexUpdate(when: timing, install: install).value
+    }
+
+    func beginCodexUpdate(
+        when timing: CodexUpdateTiming,
+        install: (@MainActor @Sendable () async throws -> Void)?
+    ) throws -> Task<Void, any Error> {
+        if let update = currentUpdate {
+            if update.plan.install == nil, let install {
+                update.plan.install = install
+                update.plan.timing = timing
+                if timing == .immediately { update.plan.endWait?.finish() }
+            }
+            return update.task
         }
         guard applicationShutdownRequested == false, pendingRuntimeStopCount == 0 else { throw CancellationError() }
         let previousAccountOperations = Array(runtimeAccountOperations.values)
@@ -35,28 +71,31 @@ extension CodexReviewStore {
         }
         suspendReviewStarts()
         codexUpdate = .waitingForReviews
+        let plan = CodexUpdatePlan(timing: timing, install: install)
         let task = Task { @MainActor [self] in
             defer {
-                codexUpdateTask = nil
+                currentUpdate = nil
                 if Task.isCancelled == false { resumeReviewsAfterCodexUpdateIfPossible() }
             }
             do {
                 try await Self.waitForPrecedingRuntimeWork(
                     accountOperations: previousAccountOperations, runtimeTask: previousRuntimeTask
                 )
-                try await performCodexUpdate(when: timing, install: install)
+                try await performCodexUpdate(plan)
                 codexUpdate = .idle
             } catch {
                 if error is CancellationError {
                     codexUpdate = .idle
+                } else if !plan.installationStarted {
+                    codexUpdate = .reloadFailed(error.localizedDescription)
                 } else {
                     codexUpdate = .failed(error.localizedDescription)
                 }
                 throw error
             }
         }
-        codexUpdateTask = task
-        try await task.value
+        currentUpdate = (plan, task)
+        return task
     }
 
     private static func waitForPrecedingRuntimeWork(
@@ -83,32 +122,39 @@ extension CodexReviewStore {
         try Task.checkCancellation()
     }
 
-    private func performCodexUpdate(
-        when timing: CodexUpdateTiming,
-        install: @escaping @MainActor @Sendable () async throws -> Void
-    ) async throws {
+    private func performCodexUpdate(_ plan: CodexUpdatePlan) async throws {
+        try await backend.confirmFailedPreparationClosed()
         // A dispatcher already saving an execution start belongs to the current batch.
         await queuedReviewDispatchTask?.value
         try Task.checkCancellation()
-        if timing == .afterCurrentReviews {
+        if plan.timing == .afterCurrentReviews {
             let executingIDs = jobs.filter {
                 $0.isTerminal == false && queuedReviewStarts[$0.id] == nil
             }.map(\.id)
             for id in executingIDs {
+                if plan.timing == .immediately { break }
                 // Another completed review can be removed while we await this batch.
                 guard job(id: id)?.isTerminal == false else { continue }
-                _ = try await awaitReview(sessionID: nil, jobID: id)
+                let signal = plan.install == nil ? AsyncStream<Void>.makeStream() : nil
+                plan.endWait = signal?.continuation
+                defer { plan.endWait = nil }
+                _ = try await awaitReview(sessionID: nil, jobID: id, endWait: signal?.stream)
                 try Task.checkCancellation()
             }
-            _ = await drainReviewWorkersForRuntimeStop(timeout: backend.shutdownCleanupTimeout)
-            try Task.checkCancellation()
+            if plan.timing == .afterCurrentReviews {
+                _ = await drainReviewWorkersForRuntimeStop(timeout: backend.shutdownCleanupTimeout)
+                try Task.checkCancellation()
+            }
         }
         guard applicationShutdownRequested == false else { throw CancellationError() }
         codexUpdate = .stoppingRuntime
         var installationFailure: String?
         let installation: @MainActor @Sendable () async -> Void = { [self] in
-            codexUpdate = .installing
-            do { try await install() } catch { installationFailure = error.localizedDescription }
+            if let install = plan.install {
+                codexUpdate = .installing
+                plan.installationStarted = true
+                do { try await install() } catch { installationFailure = error.localizedDescription }
+            }
             codexUpdate = .restarting
         }
         let operation: RuntimeStartOperation
@@ -147,6 +193,19 @@ extension CodexReviewStore {
             throw CodexReviewAPI.Error.io("The Codex runtime changed while waiting to update.")
         }
         await operation.task.value
+        // A manual request can arrive after the reload has launched its executable.
+        // Its installer may repair a failed launch. Keep the queue suspended and
+        // never retry an installer or proceed after a failed process cleanup.
+        if !plan.installationStarted, plan.install != nil, codexUpdate == .restarting, unclosedCodexUpdateRuntime == nil {
+            let reloadFailure = serverState.failureMessage
+            do {
+                try await performCodexUpdate(plan)
+            } catch {
+                guard let reloadFailure else { throw error }
+                throw CodexReviewAPI.Error.io("\(reloadFailure); \(error.localizedDescription)")
+            }
+            return
+        }
         let failures = [installationFailure, serverState.failureMessage].compactMap { $0 }
         if failures.isEmpty == false {
             throw CodexReviewAPI.Error.io(failures.joined(separator: "; "))
@@ -195,7 +254,9 @@ extension CodexReviewStore {
     }
 
     package var hasQueuedCodexUpdateRecovery: Bool {
-        if case .failed = codexUpdateState { return reviewStartsAreSuspended }
-        return false
+        switch codexUpdateState {
+        case .failed, .reloadFailed: reviewStartsAreSuspended
+        default: false
+        }
     }
 }

@@ -44,7 +44,8 @@ or newer and the Codex CLI.
 
 4. Restart the client, keep ReviewMonitor running, and ask for a review.
    If a connection drops, use `review_list` with the same registration to
-   find the job and `review_await` to continue waiting.
+   find the job and `review_await` to continue waiting. If the app restarted
+   and the job reports `previousProcessExit`, start a new review.
 
 ## Update Codex
 
@@ -55,6 +56,13 @@ Choose **Update** in the sidebar. If reviews are running, choose **Update After
 Reviews** to finish them first or **Stop Reviews and Update** to cancel them.
 New requests stay queued and resume when Codex restarts. If it fails to
 restart, choose **Retry** to resume without reinstalling.
+
+If you update Codex outside the app, ReviewMonitor checks for a replacement
+executable before the next review. It lets active reviews finish before
+switching to the new executable. If that executable fails to start, you
+can retry or install a newer version when one is available. If an external
+installer is still replacing the launcher, choose **Retry** once it finishes
+to resume the queued reviews.
 
 Automatic installation supports the stable Homebrew cask and standalone
 installations selected through their stable launcher. For other installations,

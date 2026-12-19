@@ -11,6 +11,9 @@ the key. It separates live jobs by registration. Any local caller can
 generate a new key and start its own jobs, so keep the listener on loopback.
 Discovery and help resources are public.
 
+The default `localhost` listener accepts both IPv4 and IPv6 loopback
+connections on the same port when both families are available.
+
 When the client supplies a progress token and accepts SSE, ReviewMonitor
 sends progress events while starting, waiting for, or cancelling a review.
 The start, await, and cancel calls wait up to
@@ -21,8 +24,11 @@ snapshot reports `running` with the summary `Saving review history.`.
 
 Closing the sending side or pipelining another request on the same connection
 returns the current snapshot early. The review continues. To stop it, call `review_cancel`.
-After ReviewMonitor relaunches, previously recorded jobs are available only
-in the app.
+If ReviewMonitor exits before saving a terminal result, reconnect with the
+same key after relaunch and call `review_list` or `review_await`. The job
+reports `failed` with interruption cause `previousProcessExit`. Start a new
+review to inspect the current checkout. Other saved jobs remain private to
+the app.
 
 ## Tools
 
@@ -64,7 +70,8 @@ to see cleanup failures.
 
 ### `review_list`
 
-List live jobs started with the same review key, including completed jobs.
+List jobs started with the same review key in this process, plus retained
+jobs interrupted by a previous process exit.
 
 | Optional argument | Meaning |
 | --- | --- |
@@ -95,6 +102,12 @@ Start, await, read, and cancel responses include `jobId` and these objects.
 
 `reviewResult` describes parsed findings as `hasFindings`, `noFindings`, or
 `unknown`. Findings include title, body, and location fields when available.
+If the result is `unknown`, read the review text before deciding whether
+there are findings.
+
+When the agent opens an unrecognized response with `Review blocked.`
+(plain or bold), the job fails. Check `lifecycle.errorMessage` for the
+agent's explanation and `review_read` for tool host diagnostics.
 
 ### Lifecycle responses
 

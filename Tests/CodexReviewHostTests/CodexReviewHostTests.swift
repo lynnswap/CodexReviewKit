@@ -19,6 +19,45 @@ private enum HostCloseFailure: LocalizedError, Equatable, Sendable {
 @Suite("host composition")
 @MainActor
 struct CodexReviewHostTests {
+    @Test func failedPreparationMustCloseBeforeInstallingOrStartingAgain() async throws {
+        let homeURL = try temporaryHome()
+        let preparation = FakeJSONRPCTransport()
+        let replacement = FakeJSONRPCTransport()
+        try await preparation.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
+        await preparation.enqueueFailure(.responseError(code: -32602, message: "Cannot read account"), for: "account/read")
+        try await enqueueRuntimeStartResponses(replacement)
+        let delayedClose = DelayedCloseConfirmationTransport(base: preparation)
+        let server = ControlledMCPHTTPServer(endpoint: try #require(URL(string: "http://127.0.0.1:19439/mcp")))
+        var transports: [any JSONRPC.Transport] = [delayedClose, replacement]
+        let store = CodexReviewStore.makeLiveStoreForTesting(
+            environment: ["HOME": homeURL.path],
+            webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
+            mcpHTTPServerFactory: { _, _ in server },
+            mcpHTTPServerBindChecker: { _ in },
+            transportFactory: { _ in transports.removeFirst() }
+        )
+        await store.start()
+        guard case .failed(let message) = store.serverState else {
+            Issue.record("Expected startup failure")
+            return
+        }
+        #expect(message.contains("Cannot read account"))
+        #expect(message.contains("Injected host close failure"))
+        var installations = 0
+        await #expect(throws: HostCloseFailure.injected) {
+            try await store.updateCodex(when: .immediately) { installations += 1 }
+        }
+        #expect(!store.shouldRetryCodexRestart(updateAvailable: true))
+        await store.restart()
+        #expect(installations == 0)
+        #expect(transports.count == 1)
+        await delayedClose.finishProcessTermination()
+        try await store.updateCodex(when: .immediately) { installations += 1 }
+        #expect(installations == 1)
+        #expect(store.serverState == .running)
+        await store.stop()
+    }
+
     @Test func updateRecoveryConfirmsPhysicalClosureWithoutReplayingCachedFailure() async throws {
         let homeURL = try temporaryHome()
         let original = FakeJSONRPCTransport()
@@ -58,7 +97,10 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
-    @Test func liveRuntimeUpdatePreservesMCPAndDispatchesQueueOnNewTransport() async throws {
+    enum Replacement: CaseIterable { case manual, external, relinking, missingUntilRetry }
+
+    @Test(arguments: Replacement.allCases)
+    func liveRuntimeUpdatePreservesMCPAndDispatchesQueueOnNewTransport(replacement: Replacement) async throws {
         let homeURL = try temporaryHome()
         let old = FakeJSONRPCTransport()
         let new = FakeJSONRPCTransport()
@@ -68,23 +110,68 @@ struct CodexReviewHostTests {
         try await new.enqueue(EmptyResponse(), for: "turn/interrupt")
         try await enqueueReviewCleanupResponses(new)
         let server = ControlledMCPHTTPServer(endpoint: try #require(URL(string: "http://127.0.0.1:19438/mcp")))
+        let launcher = homeURL.appending(path: "codex")
+        let executable = homeURL.appending(path: "codex-v1")
+        let updated = homeURL.appending(path: "codex-v2")
+        for url in [executable, updated] {
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        }
+        try FileManager.default.createSymbolicLink(at: launcher, withDestinationURL: executable)
+        var configuration = CodexExecutableResolver.Configuration.live()
+        if replacement == .relinking {
+            let fileSystem = configuration.fileSystem
+            configuration.fileSystem.isExecutableRegularFile = { url in
+                let exists = fileSystem.isExecutableRegularFile(url)
+                if !exists {
+                    do { try FileManager.default.createSymbolicLink(at: launcher, withDestinationURL: updated) }
+                    catch { Issue.record(error) }
+                }
+                return exists
+            }
+        }
         var transports = [old, new]
         let store = CodexReviewStore.makeLiveStoreForTesting(
             environment: ["HOME": homeURL.path],
+            runtimePreferences: .init(codexExecutablePath: launcher.path),
+            codexExecutableResolver: .init(configuration: configuration),
             webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
             mcpHTTPServerFactory: { _, _ in server },
             mcpHTTPServerBindChecker: { _ in },
-            transportFactory: { _ in transports.removeFirst() }
+            resolvedTransportFactory: { _, url in
+                let expected = transports.count == 2 || replacement == .manual ? executable : updated
+                #expect(url == expected.resolvingSymlinksInPath())
+                return try #require(transports.isEmpty ? nil : transports.removeFirst())
+            }
         )
         await store.start()
-        store.suspendReviewStarts()
+        if replacement != .manual {
+            try FileManager.default.removeItem(at: launcher)
+            if replacement == .external {
+                try FileManager.default.createSymbolicLink(at: launcher, withDestinationURL: updated)
+            }
+            try FileManager.default.removeItem(at: executable)
+        } else {
+            store.suspendReviewStarts()
+        }
         let queued = try await store.startReview(
             sessionID: "client", request: .init(cwd: "/tmp/project", target: .uncommittedChanges), waitTimeout: .zero
         )
-        try await store.updateCodex(when: .immediately) {
-            #expect(await old.isClosedForTesting())
+        if replacement == .missingUntilRetry {
+            try #require(await waitUntil(timeout: .seconds(5)) {
+                if case .reloadFailed = store.codexUpdateState { return true }
+                return false
+            })
             #expect(store.job(id: queued.jobID)?.core.lifecycle.status == .queued)
             #expect(server.stopCallCount == 0)
+            try FileManager.default.createSymbolicLink(at: launcher, withDestinationURL: updated)
+            await store.start()
+        } else if replacement == .manual {
+            try await store.updateCodex(when: .immediately) {
+                #expect(await old.isClosedForTesting())
+                #expect(store.job(id: queued.jobID)?.core.lifecycle.status == .queued)
+                #expect(server.stopCallCount == 0)
+            }
         }
         try #require(await StoreSnapshotProbe(store: store).waitUntil { $0.job()?.activeRun?.turnID == "new-turn" } != nil)
         #expect(await old.recordedRequests().contains { $0.method == "thread/start" } == false)
