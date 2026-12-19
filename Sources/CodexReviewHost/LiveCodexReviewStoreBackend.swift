@@ -1028,22 +1028,27 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
 
     func runtimeExecutableChanged() async throws -> Bool {
         guard let runtime = activeRuntimeHandle else { return false }
-        // An upgrade can unlink a previously working launcher before publishing
-        // its replacement. Leave this review queued across that short gap.
         let current: CodexExecutableIdentity
         do {
             current = try await resolveExecutable()
         } catch is CodexExecutableResolutionError {
-            try await Task.sleep(for: .seconds(1))
-            // Resolve again during runtime preparation. If the launcher is
-            // still missing, Retry can resume the original queue.
+            // Enter recovery immediately so an old process exiting while the
+            // launcher is missing cannot tear down the queue and MCP listener.
             return runtime === activeRuntimeHandle
         }
         return runtime === activeRuntimeHandle && current != runtime.executable
     }
 
-    private func makeRuntime(at home: URL) async throws -> (AppServerRuntime, CodexExecutableIdentity) {
-        let executable = try await resolveExecutable()
+    private func makeRuntime(at home: URL, replacing: Bool = false) async throws -> (AppServerRuntime, CodexExecutableIdentity) {
+        let executable: CodexExecutableIdentity
+        do {
+            executable = try await resolveExecutable()
+        } catch is CodexExecutableResolutionError where replacing {
+            // External installers may briefly unlink the launcher. A longer
+            // gap is handled by Retry with the original jobs still queued.
+            try await Task.sleep(for: .seconds(1))
+            executable = try await resolveExecutable()
+        }
         try Task.checkCancellation()
         return (try await appServerRuntimeFactory(home, executable.url), executable)
     }
@@ -1056,11 +1061,11 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
 
     func prepareRuntime(
         generation: ReviewRuntimeGeneration,
-        purpose _: ReviewRuntimeTransitionPurpose
+        purpose: ReviewRuntimeTransitionPurpose
     ) async throws -> PreparedRuntime {
         logger.info("Preparing review runtime")
         try await confirmFailedPreparationClosed()
-        let (runtime, executable) = try await makeRuntime(at: codexHomeURL)
+        let (runtime, executable) = try await makeRuntime(at: codexHomeURL, replacing: purpose == .restartSameAccount)
         do {
             let authNotificationStream = await runtime.client.notificationStream()
             let authentication = try await runtime.backend.readAuth()

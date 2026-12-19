@@ -306,7 +306,8 @@ struct CodexReviewStoreUpdateTests {
         await store.stop()
     }
 
-    @Test func failedRuntimeDuringDeferredUpdateDoesNotDiscardQueuedJobs() async throws {
+    @Test(arguments: [false, true])
+    func failedRuntimeDuringDeferredUpdateDoesNotDiscardQueuedJobs(external: Bool) async throws {
         let reviews = FakeCodexReviewBackend()
         let mcp = TestingMCPServerLifecycleOwner()
         let backend = TestingCodexReviewStoreBackend(reviewBackend: reviews, mcpServerLifecycle: mcp)
@@ -316,13 +317,18 @@ struct CodexReviewStoreUpdateTests {
         let active = Task { try await store.startReview(sessionID: "owner", request: request("active")) }
         try await reviews.waitForStartReview(timeout: .seconds(2))
         var installs = 0
-        let update = Task { try await store.updateCodex(when: .afterCurrentReviews) { installs += 1 } }
+        let update: Task<Void, any Error>
+        if external {
+            update = try store.beginCodexUpdate(when: .afterCurrentReviews, install: nil)
+        } else {
+            update = try store.beginCodexUpdate(when: .afterCurrentReviews) { installs += 1 }
+        }
         try #require(await waitUntil { store.codexUpdateState == .waitingForReviews })
         let queued = try await store.startReview(sessionID: "owner", request: request("queued"), waitTimeout: .zero)
         #expect(store.requestRuntimeFailure(handle: runtime, cause: "process exited"))
         await reviews.finishEvents(throwing: UpdateTestError.install)
         try await update.value
-        #expect(installs == 1)
+        #expect(installs == (external ? 0 : 1))
         #expect(try await active.value.core.lifecycle.terminal == .interrupted(.transport(message: "process exited")))
         #expect(store.job(id: queued.jobID)?.isTerminal == false)
         #expect(mcp.stopCallCount == 0)
