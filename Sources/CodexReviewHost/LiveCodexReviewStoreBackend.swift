@@ -713,6 +713,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
     private var client: AppServerClient?
     private var appServerBackend: AppServerCodexReviewBackend?
     private var activeRuntimeHandle: LiveRuntimeLifecycleHandle?
+    private var failedPreparationClient: AppServerClient?
     private var reviewAttemptRuntimeRoutes = ReviewAttemptRuntimeRouteRegistry()
     fileprivate var reviewAttemptRuntimeRouteCountForTesting: Int {
         reviewAttemptRuntimeRoutes.count
@@ -1037,11 +1038,18 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         return (try await appServerRuntimeFactory(home, executable.url), executable)
     }
 
+    func confirmFailedPreparationClosed() async throws {
+        guard let client = failedPreparationClient else { return }
+        try await client.confirmClosed()
+        if failedPreparationClient === client { failedPreparationClient = nil }
+    }
+
     func prepareRuntime(
         generation: ReviewRuntimeGeneration,
         purpose _: ReviewRuntimeTransitionPurpose
     ) async throws -> PreparedRuntime {
         logger.info("Preparing review runtime")
+        try await confirmFailedPreparationClosed()
         let (runtime, executable) = try await makeRuntime(at: codexHomeURL)
         do {
             let authNotificationStream = await runtime.client.notificationStream()
@@ -1061,13 +1069,20 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             )
             logger.info("Review runtime prepared")
             return .init(snapshot: handle.snapshot, handle: handle)
-        } catch {
-            await closeAppServerRuntime(
-                backend: runtime.backend,
-                fallbackClient: runtime.client,
-                context: "runtime preparation cleanup"
-            )
-            throw error
+        } catch let preparationError {
+            // No lifecycle handle has been published yet. Retain the client if
+            // shutdown fails so an installer cannot replace a running process.
+            let lifecycle = runtime.backend.runtimeOwnerLifecycleHandle
+            await lifecycle.closeAdmission()
+            do {
+                try await lifecycle.closeAndWait()
+            } catch {
+                failedPreparationClient = runtime.client
+                throw CodexReviewAPI.Error.io(
+                    "\(preparationError.localizedDescription); Runtime cleanup failed: \(error.localizedDescription)"
+                )
+            }
+            throw preparationError
         }
     }
 
@@ -3817,26 +3832,6 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             try? await backend.cancelLogin(challenge)
         }
         await closeIsolatedLoginRuntime(client: resources.client, codexHomeURL: resources.codexHomeURL)
-    }
-
-    private func closeAppServerRuntime(
-        backend: AppServerCodexReviewBackend?,
-        fallbackClient: AppServerClient?,
-        context: String
-    ) async {
-        guard let backend else {
-            await closeClientRecordingFailure(fallbackClient, context: context)
-            return
-        }
-        let lifecycle = backend.runtimeOwnerLifecycleHandle
-        await lifecycle.closeAdmission()
-        do {
-            try await lifecycle.closeAndWait()
-        } catch {
-            logger.error(
-                "Failed to close app-server during \(context, privacy: .public): \(error.localizedDescription, privacy: .public)"
-            )
-        }
     }
 
     private func closeClientRecordingFailure(

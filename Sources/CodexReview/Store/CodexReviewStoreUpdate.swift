@@ -108,6 +108,7 @@ extension CodexReviewStore {
     }
 
     private func performCodexUpdate(_ plan: CodexUpdatePlan) async throws {
+        try await backend.confirmFailedPreparationClosed()
         // A dispatcher already saving an execution start belongs to the current batch.
         await queuedReviewDispatchTask?.value
         try Task.checkCancellation()

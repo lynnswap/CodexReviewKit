@@ -19,6 +19,44 @@ private enum HostCloseFailure: LocalizedError, Equatable, Sendable {
 @Suite("host composition")
 @MainActor
 struct CodexReviewHostTests {
+    @Test func failedPreparationMustCloseBeforeInstallingOrStartingAgain() async throws {
+        let homeURL = try temporaryHome()
+        let preparation = FakeJSONRPCTransport()
+        let replacement = FakeJSONRPCTransport()
+        try await preparation.enqueue(AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"), for: "initialize")
+        await preparation.enqueueFailure(.responseError(code: -32602, message: "Cannot read account"), for: "account/read")
+        try await enqueueRuntimeStartResponses(replacement)
+        let delayedClose = DelayedCloseConfirmationTransport(base: preparation)
+        let server = ControlledMCPHTTPServer(endpoint: try #require(URL(string: "http://127.0.0.1:19439/mcp")))
+        var transports: [any JSONRPC.Transport] = [delayedClose, replacement]
+        let store = CodexReviewStore.makeLiveStoreForTesting(
+            environment: ["HOME": homeURL.path],
+            webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
+            mcpHTTPServerFactory: { _, _ in server },
+            mcpHTTPServerBindChecker: { _ in },
+            transportFactory: { _ in transports.removeFirst() }
+        )
+        await store.start()
+        guard case .failed(let message) = store.serverState else {
+            Issue.record("Expected startup failure")
+            return
+        }
+        #expect(message.contains("Cannot read account"))
+        #expect(message.contains("Injected host close failure"))
+        var installations = 0
+        await #expect(throws: HostCloseFailure.injected) {
+            try await store.updateCodex(when: .immediately) { installations += 1 }
+        }
+        await store.restart()
+        #expect(installations == 0)
+        #expect(transports.count == 1)
+        await delayedClose.finishProcessTermination()
+        try await store.updateCodex(when: .immediately) { installations += 1 }
+        #expect(installations == 1)
+        #expect(store.serverState == .running)
+        await store.stop()
+    }
+
     @Test func updateRecoveryConfirmsPhysicalClosureWithoutReplayingCachedFailure() async throws {
         let homeURL = try temporaryHome()
         let original = FakeJSONRPCTransport()

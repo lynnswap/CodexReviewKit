@@ -477,7 +477,9 @@ public struct ParsedReviewResult: Codable, Sendable, Hashable {
         guard let colon = text.lastIndex(of: ":") else { return false }
         let path = text[..<colon]
         guard let firstSlash = path.firstIndex(of: "/"), let lastSlash = path.lastIndex(of: "/") else {
-            return false
+            // A bare __name__ is also a valid filename. Keep it literal unless
+            // the emphasis includes the line number.
+            return delimiter == "__"
         }
         let first = path[..<firstSlash].dropFirst(delimiter.count)
         let last = path[path.index(after: lastSlash)...].dropLast(delimiter.count)
