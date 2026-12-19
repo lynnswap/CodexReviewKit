@@ -77,14 +77,29 @@ extension CodexReviewStore {
         }
         while reviewStartsAreSuspended == false, applicationShutdownRequested == false,
               Task.isCancelled == false, let next = nextQueuedReviewStart {
+            var preparationFailure: (any Error)?
+            do {
+                if try await backend.runtimeExecutableChanged(),
+                   !reviewStartsAreSuspended, !Task.isCancelled, queuedReviewStarts[next.id] === next.start {
+                    // Replacement joins this dispatcher before draining active reviews.
+                    // Leave the accepted job in the queue for the new runtime.
+                    _ = try beginCodexUpdate(when: .afterCurrentReviews, install: nil)
+                    return
+                }
+            } catch {
+                preparationFailure = error
+            }
+            guard !reviewStartsAreSuspended, !applicationShutdownRequested, !Task.isCancelled,
+                  queuedReviewStarts[next.id] === next.start else { continue }
             queuedReviewStarts.removeValue(forKey: next.id)
             var dispatchedWorker: Task<Void, Never>?
             defer { next.start.finishDispatch(worker: dispatchedWorker) }
             guard let job = job(id: next.id), job.isTerminal == false else { continue }
-            let startedAt = clock.now()
-            job.core.lifecycle.start(at: startedAt)
-            job.core.output.summary = "Review started."
             do {
+                if let preparationFailure { throw preparationFailure }
+                let startedAt = clock.now()
+                job.core.lifecycle.start(at: startedAt)
+                job.core.output.summary = "Review started."
                 do {
                     try await persistReviewExecutionStart(id: next.id, at: startedAt)
                 } catch {

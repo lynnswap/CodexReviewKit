@@ -60,7 +60,8 @@ enum ReviewHistoryRecordCodec {
                 parserVersion: nil,
                 terminalCommittedAt: nil,
                 createdAt: ReviewHistoryTimestamp.encode(createdAt),
-                updatedAt: ReviewHistoryTimestamp.encode(updatedAt)
+                updatedAt: ReviewHistoryTimestamp.encode(updatedAt),
+                recoveryOwnerID: record.recoveryOwnerID
             )
         )
     }
@@ -144,6 +145,7 @@ enum ReviewHistoryRecordCodec {
         do {
             started = try AcceptedReviewRecord(
                 id: row.id,
+                recoveryOwnerID: row.recoveryOwnerID,
                 cwd: row.cwd,
                 workspaceMetadata: workspaceMetadata,
                 workspaceSortOrder: workspace.sortOrder,

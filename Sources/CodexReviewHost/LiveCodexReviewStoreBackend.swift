@@ -115,6 +115,21 @@ private enum CodexExecutableDependency: Sendable {
     case resolver(CodexExecutableResolver)
 }
 
+private struct CodexExecutableIdentity: Equatable, Sendable {
+    let url: URL
+    let device: UInt64?
+    let inode: UInt64?
+    let modified: Date?
+
+    init(_ url: URL) {
+        self.url = url
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        device = (attributes?[.systemNumber] as? NSNumber)?.uint64Value
+        inode = (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value
+        modified = attributes?[.modificationDate] as? Date
+    }
+}
+
 package struct CodexReviewMCPPortOwner: Equatable, Sendable {
     package var processIdentifier: Int32
     package var command: String?
@@ -725,7 +740,8 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
     private let mcpHTTPServerFactory: MCPHTTPServerFactory?
     private let mcpPortOwnerResolver: CodexReviewMCPPortOwnerResolver
     private let mcpHTTPServerBindChecker: CodexReviewMCPHTTPServerBindChecker
-    private let appServerRuntimeFactory: AppServerRuntimeFactory
+    private let resolveExecutable: @Sendable () async throws -> CodexExecutableIdentity
+    private let appServerRuntimeFactory: ResolvedAppServerRuntimeFactory
     let shutdownCleanupTimeout: Duration
     private weak var attachedStore: CodexReviewStore?
     private var preparingMCPServer: PreparedMCPServer?
@@ -769,22 +785,21 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         self.shutdownCleanupTimeout = shutdownCleanupTimeout
         let executableDependency = codexExecutableDependencyForTesting
             ?? .resolver(CodexExecutableResolver(configuration: .live()))
-        let resolvedFactory = appServerRuntimeFactory ?? Self.makeAppServerRuntimeFactory()
-        self.appServerRuntimeFactory = { codexHomeURL in
-            // Resolve for each new process so CLI installations and upgrades are visible.
-            let executableURL = try await Task.detached(priority: .userInitiated) {
+        self.appServerRuntimeFactory = appServerRuntimeFactory ?? Self.makeAppServerRuntimeFactory()
+        self.resolveExecutable = {
+            try await Task.detached(priority: .userInitiated) {
+                let url: URL
                 switch executableDependency {
-                case .resolvedForTesting(let url):
-                    return url
+                case .resolvedForTesting(let resolved):
+                    url = resolved
                 case .resolver(let resolver):
-                    return try resolver.resolve(
+                    url = try resolver.resolve(
                         configuredPath: runtimePreferences.codexExecutablePath,
                         environment: environment
                     )
                 }
+                return CodexExecutableIdentity(url)
             }.value
-            try Task.checkCancellation()
-            return try await resolvedFactory(codexHomeURL, executableURL)
         }
         let registry = CodexReviewAccountRegistry.load(
             codexHomeURL: codexHomeURL
@@ -1010,18 +1025,31 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         try await server.stop()
     }
 
+    func runtimeExecutableChanged() async throws -> Bool {
+        guard let runtime = activeRuntimeHandle else { return false }
+        let current = try await resolveExecutable()
+        return runtime === activeRuntimeHandle && current != runtime.executable
+    }
+
+    private func makeRuntime(at home: URL) async throws -> (AppServerRuntime, CodexExecutableIdentity) {
+        let executable = try await resolveExecutable()
+        try Task.checkCancellation()
+        return (try await appServerRuntimeFactory(home, executable.url), executable)
+    }
+
     func prepareRuntime(
         generation: ReviewRuntimeGeneration,
         purpose _: ReviewRuntimeTransitionPurpose
     ) async throws -> PreparedRuntime {
         logger.info("Preparing review runtime")
-        let runtime = try await appServerRuntimeFactory(codexHomeURL)
+        let (runtime, executable) = try await makeRuntime(at: codexHomeURL)
         do {
             let authNotificationStream = await runtime.client.notificationStream()
             let authentication = try await runtime.backend.readAuth()
             let settings = try await runtime.backend.readSettings()
             let handle = LiveRuntimeLifecycleHandle(
                 owner: self,
+                executable: executable,
                 generation: generation,
                 client: runtime.client,
                 backend: runtime.backend,
@@ -2165,7 +2193,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         case .preserveActiveAccount:
             let temporaryCodexHomeURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("codex-review-auth-\(UUID().uuidString)", isDirectory: true)
-            let runtime = try await appServerRuntimeFactory(temporaryCodexHomeURL)
+            let (runtime, _) = try await makeRuntime(at: temporaryCodexHomeURL)
             return .init(
                 client: runtime.client,
                 backend: runtime.backend,
@@ -3633,7 +3661,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                 )
                 return
             }
-            let runtime = try await appServerRuntimeFactory(temporaryCodexHomeURL)
+            let (runtime, _) = try await makeRuntime(at: temporaryCodexHomeURL)
             let didRefresh = await refreshRateLimits(
                 for: account,
                 using: runtime.backend,
@@ -4034,6 +4062,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
 
 @MainActor
 private final class LiveRuntimeLifecycleHandle: RuntimeLifecycleHandle {
+    let executable: CodexExecutableIdentity
     fileprivate let generation: ReviewRuntimeGeneration
     fileprivate let client: AppServerClient
     fileprivate let backend: AppServerCodexReviewBackend
@@ -4048,6 +4077,7 @@ private final class LiveRuntimeLifecycleHandle: RuntimeLifecycleHandle {
 
     init(
         owner: LiveCodexReviewStoreBackend,
+        executable: CodexExecutableIdentity,
         generation: ReviewRuntimeGeneration,
         client: AppServerClient,
         backend: AppServerCodexReviewBackend,
@@ -4055,6 +4085,7 @@ private final class LiveRuntimeLifecycleHandle: RuntimeLifecycleHandle {
         snapshot: RuntimePublicationSnapshot
     ) {
         self.owner = owner
+        self.executable = executable
         self.generation = generation
         self.client = client
         self.backend = backend
@@ -4141,7 +4172,6 @@ private struct LoginRuntime: Sendable {
     var usesPrimaryRuntime: Bool
 }
 
-private typealias AppServerRuntimeFactory = @MainActor @Sendable (URL) async throws -> AppServerRuntime
 private typealias ResolvedAppServerRuntimeFactory = @MainActor @Sendable (
     URL,
     URL

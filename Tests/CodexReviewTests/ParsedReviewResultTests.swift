@@ -77,6 +77,41 @@ struct ParsedReviewResultTests {
         ))
     }
 
+    @Test(arguments: [
+        "Sources/Store.swift:10–12",
+        "**Sources/Store.swift**:10–12",
+        "__Sources/Store.swift:10–12__",
+        "[Store.swift:10–12](Sources/Store.swift#L10-L12)",
+        "**[Store.swift:10–12](Sources/Store.swift#L10-L12)**",
+    ])
+    func reviewAgentRangeAndFragmentLocations(location: String) {
+        let result = ParsedReviewResult.parse(finalReviewText: """
+        [P1] Fix the range — \(location)
+
+        **[P2] Keep this line — [Store.swift:14](Sources/Store.swift#L14)**
+        """)
+        #expect(result.findings.compactMap(\.location) == [
+            .init(path: "Sources/Store.swift", startLine: 10, endLine: 12),
+            .init(path: "Sources/Store.swift", startLine: 14, endLine: 14),
+        ])
+    }
+
+    @Test func bulletedRangeHasNoEmphasisInThePath() {
+        let result = ParsedReviewResult.parse(finalReviewText: "- [P1] Fix — **Store.swift**:10–12")
+        #expect(result.findings.first?.location == .init(path: "Store.swift", startLine: 10, endLine: 12))
+    }
+
+    @Test func emphasizedLocationRetainsLiteralDirectoryMarkers() {
+        let result = ParsedReviewResult.parse(finalReviewText: """
+        **[P1] Fix** — __Sources/__tests__/foo.swift:3__
+
+        - [P2] Update — __tests__/__fixtures__:12
+        """)
+        #expect(result.findings.compactMap { $0.location?.path } == [
+            "Sources/__tests__/foo.swift", "__tests__/__fixtures__",
+        ])
+    }
+
     @Test func currentReviewAgentFormatParsesMarkdownLinkLocations() {
         let singleLine = ParsedReviewResult.parse(finalReviewText: """
         [P0] Restore token validation — [AccessGate.swift](/tmp/review/AccessGate.swift:3)
@@ -280,6 +315,9 @@ struct ParsedReviewResultTests {
         "[Gate.swift](/tmp/review/AccessGate.swift:3)",
         "[Other.swift:3](/tmp/review/AccessGate.swift:3)",
         "[AccessGate.swift:4](/tmp/review/AccessGate.swift:3)",
+        "[AccessGate.swift:4](/tmp/review/AccessGate.swift#L3)",
+        "[AccessGate.swift](https://example.com/AccessGate.swift#L3)",
+        "[AccessGate.swift](/tmp/review/AccessGate.swift#L4-L3)",
         "[AccessGate.swift:3-4](/tmp/review/AccessGate.swift:3)",
         "[AccessGate.swift](https://example.com/AccessGate.swift:3)",
         "[AccessGate.swift](file:///tmp/review/AccessGate.swift:3)",
@@ -424,7 +462,10 @@ struct ParsedReviewResultTests {
         #expect(finding.location == .init(path: "B.swift", startLine: 2, endLine: 2))
     }
 
-    @Test(arguments: ["Sources/_Factory_.swift", "Sources/**Factory**.swift", "[generated](debug)/Page.swift"])
+    @Test(arguments: [
+        "Sources/_Factory_.swift", "Sources/**Factory**.swift", "[generated](debug)/Page.swift",
+        "__tests__/__fixtures__", "__generated/src/__init__",
+    ])
     func headingKeepsTheLiteralFilename(_ path: String) throws {
         let result = ParsedReviewResult.parse(finalReviewText: "### [P2] Fix fallback — \(path):3 ###")
         #expect(result.findings.first?.location?.path == path)

@@ -1247,7 +1247,7 @@ extension CodexReviewStore {
     }
 
     private func job(jobID: String, sessionID: String? = nil) throws -> CodexReviewJob {
-        guard let job = job(id: jobID), sessionID.map({ job.belongs(toLiveSession: $0) }) ?? true else {
+        guard let job = job(id: jobID), sessionID.map({ job.isVisible(to: $0) }) ?? true else {
             throw CodexReviewAPI.Error.jobNotFound("Job \(jobID) was not found.")
         }
         return job
@@ -1258,7 +1258,7 @@ extension CodexReviewStore {
     ) -> [CodexReviewJob] {
         let statusSet = statuses.map(Set.init)
         return orderedJobs.filter { job in
-            if let sessionID, !job.belongs(toLiveSession: sessionID) { return false }
+            if let sessionID, !job.isVisible(to: sessionID) { return false }
             if let jobID, job.id != jobID { return false }
             if let cwd, job.cwd != cwd {
                 return false
@@ -2064,13 +2064,21 @@ extension CodexReviewStore {
                 job.completedAgentMessageItemIDs.remove(id)
             }
         }
+        // Host warnings can be broadcast to concurrent reviews. Only the blocked
+        // attempt should fail, even if other turns received the same warning.
+        let parsed = ParsedReviewResult.parse(finalReviewText: finalResult.text)
+        if parsed.state == .unknown, finalResult.isBlocked {
+            job.core.output.lastAgentMessage = finalResult.text
+            markReviewFailed(job, message: finalResult.text)
+            return
+        }
         let endedAt = clock.now()
         job.closeActiveCommandLogEntries(status: "completed", completedAt: endedAt)
         job.finish(.completed, at: endedAt)
         job.core.output.summary = summary
         job.core.output.lastAgentMessage = finalResult.text
         job.core.output.hasFinalReview = true
-        job.core.output.reviewResult = ParsedReviewResult.parse(finalReviewText: finalResult.text)
+        job.core.output.reviewResult = parsed
         switch finalResult.source {
         case .turnSummary(let id):
             job.appendLogEntry(.init(

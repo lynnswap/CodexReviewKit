@@ -12,7 +12,7 @@ struct ReviewHistoryDatabaseTests {
         let (database, writer) = try ReviewHistoryTestSupport.database()
         let acceptedAt = ReviewHistoryTestSupport.startedAt
         let queued = try AcceptedReviewRecord(
-            id: "queued", cwd: "/tmp/queued", workspaceSortOrder: 0, sortOrder: 0,
+            id: "queued", recoveryOwnerID: "owner", cwd: "/tmp/queued", workspaceSortOrder: 0, sortOrder: 0,
             target: .uncommittedChanges, model: "gpt-5", acceptedAt: acceptedAt
         )
         try await database.recordAccepted(queued)
@@ -29,6 +29,7 @@ struct ReviewHistoryDatabaseTests {
         )
         let restored = try #require(try await database.load(retentionPolicy: .default).first)
         #expect(restored.started.acceptedAt == acceptedAt)
+        #expect(restored.started.recoveryOwnerID == nil)
         #expect(restored.started.startedAt == executionDate)
         #expect(restored.makeRestoredJob().core.lifecycle.startedAt == executionDate)
     }
@@ -38,13 +39,17 @@ struct ReviewHistoryDatabaseTests {
     func queuedReviewIsNotAutomaticallyReplayedAfterProcessExit() async throws {
         let (database, _) = try ReviewHistoryTestSupport.database()
         try await database.recordAccepted(AcceptedReviewRecord(
-            id: "queued", cwd: "/tmp/queued", workspaceSortOrder: 0, sortOrder: 0,
+            id: "queued", recoveryOwnerID: "owner", cwd: "/tmp/queued", workspaceSortOrder: 0, sortOrder: 0,
             target: .uncommittedChanges, model: nil, acceptedAt: ReviewHistoryTestSupport.startedAt
         ))
         let restored = try #require(try await database.load(retentionPolicy: .default).first)
         #expect(restored.terminal.terminal == .interrupted(.previousProcessExit))
         #expect(restored.started.startedAt == nil)
         #expect(restored.makeRestoredJob().core.lifecycle.startedAt == nil)
+        #expect(restored.makeRestoredJob().isVisible(to: "owner"))
+        let reloaded = try #require(try await database.load(retentionPolicy: .default).first)
+        #expect(reloaded.makeRestoredJob().isVisible(to: "owner"))
+        #expect(!reloaded.makeRestoredJob().isVisible(to: "another"))
     }
 
     @Test("preserves deep-link identities across a file-backed relaunch", arguments: [
@@ -183,11 +188,10 @@ struct ReviewHistoryDatabaseTests {
         ]
 
         for (index, terminal) in terminals.enumerated() {
+            var started = try ReviewHistoryTestSupport.started(id: terminal.id, sortOrder: Double(index))
+            started.recoveryOwnerID = "owner"
             _ = try await ReviewHistoryTestSupport.record(
-                started: ReviewHistoryTestSupport.started(
-                    id: terminal.id,
-                    sortOrder: Double(index)
-                ),
+                started: started,
                 terminal: terminal,
                 in: database
             )
@@ -195,6 +199,7 @@ struct ReviewHistoryDatabaseTests {
 
         let restored = try await database.load(retentionPolicy: .default)
         let byID = Dictionary(uniqueKeysWithValues: restored.map { ($0.started.id, $0) })
+        #expect(restored.allSatisfy { $0.started.recoveryOwnerID == nil })
         #expect(byID["completed"]?.terminal.terminal == .completed)
         #expect(byID["failed"]?.terminal.terminal == .failed(message: "Backend failed."))
         #expect(byID["server"]?.terminal.terminal == .interrupted(.server(message: nil)))

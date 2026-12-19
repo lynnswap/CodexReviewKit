@@ -128,12 +128,14 @@ package actor ReviewHistoryDatabase: ReviewHistoryPersistence {
                     .fetchAll(db)
             )
 
-            let encoded = try ReviewHistoryRecordCodec.encodeTerminal(
+            var encoded = try ReviewHistoryRecordCodec.encodeTerminal(
                 record,
                 replacing: existing,
                 terminalCommittedAt: timestamp,
                 updatedAt: timestamp
             )
+            // Only orphan finalization on relaunch retains the client's owner ID.
+            encoded.review.recoveryOwnerID = nil
             try Self.updateTerminal(encoded.review, in: db)
             try ReviewFindingRow.where { $0.reviewID.eq(record.id) }.delete().execute(db)
             if encoded.findings.isEmpty == false {
@@ -408,6 +410,7 @@ package actor ReviewHistoryDatabase: ReviewHistoryPersistence {
     ) throws {
         try ReviewRecordRow.find(row.id).where { $0.phase.eq("active") || $0.phase.eq("queued") }.update {
             $0.phase = #bind(row.phase)
+            $0.recoveryOwnerID = #bind(row.recoveryOwnerID)
             $0.terminalModel = #bind(row.terminalModel)
             $0.reviewThreadID = #bind(row.reviewThreadID)
             $0.threadID = #bind(row.threadID)
@@ -543,6 +546,7 @@ private extension ReviewRecordRow {
         if acceptedAt != other.acceptedAt { columns.append("acceptedAt") }
         if startedAt != other.startedAt { columns.append("startedAt") }
         if phase != other.phase { columns.append("phase") }
+        if recoveryOwnerID != other.recoveryOwnerID { columns.append("recoveryOwnerID") }
         if terminalModel != other.terminalModel { columns.append("terminalModel") }
         if reviewThreadID != other.reviewThreadID { columns.append("reviewThreadID") }
         if threadID != other.threadID { columns.append("threadID") }

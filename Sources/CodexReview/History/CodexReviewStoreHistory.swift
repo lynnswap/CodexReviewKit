@@ -34,11 +34,10 @@ extension CodexReviewStore {
         } else {
             let persistence = historyPersistence
             let retentionPolicy = historyRetentionPolicy
-            let task = Task<Result<[RestoredReviewRecord], ReviewHistoryOperationFailure>, Never> {
+            let task = Task<Result<[RestoredReviewRecord], ReviewHistoryOperationFailure>, Never>.detached {
                 do {
-                    return .success(try await persistence.load(
-                        retentionPolicy: retentionPolicy
-                    ))
+                    let records = try await persistence.load(retentionPolicy: retentionPolicy)
+                    return .success(records.map { $0.recoveringMissedFindings() })
                 } catch {
                     return .failure(.init(error))
                 }
@@ -81,6 +80,7 @@ extension CodexReviewStore {
             ?? nextHistoryWorkspaceSortOrder()
         let record = try AcceptedReviewRecord(
             id: id,
+            recoveryOwnerID: sessionID,
             cwd: request.cwd,
             workspaceMetadata: ReviewWorkspaceMetadata.resolve(cwd: request.cwd),
             workspaceSortOrder: workspaceSortOrder,

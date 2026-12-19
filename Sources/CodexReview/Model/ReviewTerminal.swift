@@ -70,6 +70,19 @@ package struct ReviewFinalResult: Equatable, Sendable {
     package let source: Source
     package let suppressedAgentMessageItemIDs: Set<String>
 
+    var isBlocked: Bool {
+        let marker = "Review blocked."
+        guard let rendered = try? AttributedString(markdown: text),
+              rendered.characters.starts(with: marker),
+              let components = rendered.runs.first?.presentationIntent?.components,
+              components.count == 1, case .paragraph = components.first?.kind else { return false }
+        let end = rendered.characters.index(rendered.startIndex, offsetBy: marker.count)
+        return rendered[..<end].runs.allSatisfy { run in
+            run.link == nil && run.imageURL == nil &&
+                (run.inlinePresentationIntent ?? []).isSubset(of: [.stronglyEmphasized])
+        }
+    }
+
     package init(
         validating text: String,
         source: Source,

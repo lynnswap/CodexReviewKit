@@ -58,7 +58,8 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
-    @Test func liveRuntimeUpdatePreservesMCPAndDispatchesQueueOnNewTransport() async throws {
+    @Test(arguments: [false, true])
+    func liveRuntimeUpdatePreservesMCPAndDispatchesQueueOnNewTransport(external: Bool) async throws {
         let homeURL = try temporaryHome()
         let old = FakeJSONRPCTransport()
         let new = FakeJSONRPCTransport()
@@ -68,23 +69,45 @@ struct CodexReviewHostTests {
         try await new.enqueue(EmptyResponse(), for: "turn/interrupt")
         try await enqueueReviewCleanupResponses(new)
         let server = ControlledMCPHTTPServer(endpoint: try #require(URL(string: "http://127.0.0.1:19438/mcp")))
+        let launcher = homeURL.appending(path: "codex")
+        let executable = homeURL.appending(path: "codex-v1")
+        let updated = homeURL.appending(path: "codex-v2")
+        for url in [executable, updated] {
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        }
+        try FileManager.default.createSymbolicLink(at: launcher, withDestinationURL: executable)
         var transports = [old, new]
         let store = CodexReviewStore.makeLiveStoreForTesting(
             environment: ["HOME": homeURL.path],
+            runtimePreferences: .init(codexExecutablePath: launcher.path),
+            codexExecutableResolver: .init(configuration: .live()),
             webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
             mcpHTTPServerFactory: { _, _ in server },
             mcpHTTPServerBindChecker: { _ in },
-            transportFactory: { _ in transports.removeFirst() }
+            resolvedTransportFactory: { _, url in
+                let expected = transports.count == 2 || !external ? executable : updated
+                #expect(url == expected.resolvingSymlinksInPath())
+                return try #require(transports.isEmpty ? nil : transports.removeFirst())
+            }
         )
         await store.start()
-        store.suspendReviewStarts()
+        if external {
+            try FileManager.default.removeItem(at: launcher)
+            try FileManager.default.createSymbolicLink(at: launcher, withDestinationURL: updated)
+            try FileManager.default.removeItem(at: executable)
+        } else {
+            store.suspendReviewStarts()
+        }
         let queued = try await store.startReview(
             sessionID: "client", request: .init(cwd: "/tmp/project", target: .uncommittedChanges), waitTimeout: .zero
         )
-        try await store.updateCodex(when: .immediately) {
-            #expect(await old.isClosedForTesting())
-            #expect(store.job(id: queued.jobID)?.core.lifecycle.status == .queued)
-            #expect(server.stopCallCount == 0)
+        if !external {
+            try await store.updateCodex(when: .immediately) {
+                #expect(await old.isClosedForTesting())
+                #expect(store.job(id: queued.jobID)?.core.lifecycle.status == .queued)
+                #expect(server.stopCallCount == 0)
+            }
         }
         try #require(await StoreSnapshotProbe(store: store).waitUntil { $0.job()?.activeRun?.turnID == "new-turn" } != nil)
         #expect(await old.recordedRequests().contains { $0.method == "thread/start" } == false)

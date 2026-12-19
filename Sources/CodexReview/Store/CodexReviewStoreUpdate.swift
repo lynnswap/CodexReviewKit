@@ -1,6 +1,18 @@
 import Foundation
 
 extension CodexReviewStore {
+    @MainActor
+    final class CodexUpdatePlan {
+        var timing: CodexUpdateTiming
+        var install: (@MainActor @Sendable () async throws -> Void)?
+        var endWait: AsyncStream<Void>.Continuation?
+
+        init(timing: CodexUpdateTiming, install: (@MainActor @Sendable () async throws -> Void)?) {
+            self.timing = timing
+            self.install = install
+        }
+    }
+
     @_spi(ApplicationHostSupport) public enum CodexUpdateTiming: Sendable {
         case afterCurrentReviews
         case immediately
@@ -23,9 +35,20 @@ extension CodexReviewStore {
         when timing: CodexUpdateTiming,
         install: @escaping @MainActor @Sendable () async throws -> Void
     ) async throws {
-        if let task = codexUpdateTask {
-            try await task.value
-            return
+        try await beginCodexUpdate(when: timing, install: install).value
+    }
+
+    func beginCodexUpdate(
+        when timing: CodexUpdateTiming,
+        install: (@MainActor @Sendable () async throws -> Void)?
+    ) throws -> Task<Void, any Error> {
+        if let update = currentUpdate {
+            if update.plan.install == nil, let install {
+                update.plan.install = install
+                update.plan.timing = timing
+                if timing == .immediately { update.plan.endWait?.finish() }
+            }
+            return update.task
         }
         guard applicationShutdownRequested == false, pendingRuntimeStopCount == 0 else { throw CancellationError() }
         let previousAccountOperations = Array(runtimeAccountOperations.values)
@@ -35,16 +58,22 @@ extension CodexReviewStore {
         }
         suspendReviewStarts()
         codexUpdate = .waitingForReviews
+        let plan = CodexUpdatePlan(timing: timing, install: install)
         let task = Task { @MainActor [self] in
             defer {
-                codexUpdateTask = nil
+                currentUpdate = nil
                 if Task.isCancelled == false { resumeReviewsAfterCodexUpdateIfPossible() }
             }
             do {
                 try await Self.waitForPrecedingRuntimeWork(
                     accountOperations: previousAccountOperations, runtimeTask: previousRuntimeTask
                 )
-                try await performCodexUpdate(when: timing, install: install)
+                let installed = try await performCodexUpdate(plan)
+                // A manual request can arrive after the replacement executable has
+                // launched. Keep the queue suspended until that installer runs too.
+                if !installed, plan.install != nil {
+                    _ = try await performCodexUpdate(plan)
+                }
                 codexUpdate = .idle
             } catch {
                 if error is CancellationError {
@@ -55,8 +84,8 @@ extension CodexReviewStore {
                 throw error
             }
         }
-        codexUpdateTask = task
-        try await task.value
+        currentUpdate = (plan, task)
+        return task
     }
 
     private static func waitForPrecedingRuntimeWork(
@@ -83,32 +112,39 @@ extension CodexReviewStore {
         try Task.checkCancellation()
     }
 
-    private func performCodexUpdate(
-        when timing: CodexUpdateTiming,
-        install: @escaping @MainActor @Sendable () async throws -> Void
-    ) async throws {
+    private func performCodexUpdate(_ plan: CodexUpdatePlan) async throws -> Bool {
         // A dispatcher already saving an execution start belongs to the current batch.
         await queuedReviewDispatchTask?.value
         try Task.checkCancellation()
-        if timing == .afterCurrentReviews {
+        if plan.timing == .afterCurrentReviews {
             let executingIDs = jobs.filter {
                 $0.isTerminal == false && queuedReviewStarts[$0.id] == nil
             }.map(\.id)
             for id in executingIDs {
+                if plan.timing == .immediately { break }
                 // Another completed review can be removed while we await this batch.
                 guard job(id: id)?.isTerminal == false else { continue }
-                _ = try await awaitReview(sessionID: nil, jobID: id)
+                let signal = plan.install == nil ? AsyncStream<Void>.makeStream() : nil
+                plan.endWait = signal?.continuation
+                defer { plan.endWait = nil }
+                _ = try await awaitReview(sessionID: nil, jobID: id, endWait: signal?.stream)
                 try Task.checkCancellation()
             }
-            _ = await drainReviewWorkersForRuntimeStop(timeout: backend.shutdownCleanupTimeout)
-            try Task.checkCancellation()
+            if plan.timing == .afterCurrentReviews {
+                _ = await drainReviewWorkersForRuntimeStop(timeout: backend.shutdownCleanupTimeout)
+                try Task.checkCancellation()
+            }
         }
         guard applicationShutdownRequested == false else { throw CancellationError() }
         codexUpdate = .stoppingRuntime
         var installationFailure: String?
+        var installed = false
         let installation: @MainActor @Sendable () async -> Void = { [self] in
-            codexUpdate = .installing
-            do { try await install() } catch { installationFailure = error.localizedDescription }
+            if let install = plan.install {
+                codexUpdate = .installing
+                do { try await install() } catch { installationFailure = error.localizedDescription }
+                installed = true
+            }
             codexUpdate = .restarting
         }
         let operation: RuntimeStartOperation
@@ -154,6 +190,7 @@ extension CodexReviewStore {
         guard case .running = runtimeState else {
             throw CodexReviewAPI.Error.io("Codex update finished without an available runtime.")
         }
+        return installed
     }
 
     package func resumeReviewsAfterCodexUpdateIfPossible() {

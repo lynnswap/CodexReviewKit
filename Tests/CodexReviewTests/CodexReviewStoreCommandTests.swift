@@ -7,6 +7,51 @@ import CodexReviewTesting
 @Suite("Codex review store", .serialized)
 @MainActor
 struct CodexReviewStoreCommandTests {
+    private let toolHostWarning = "Code Mode is unavailable because failed to spawn code-mode host /old/bin/codex-code-mode-host: host executable was not found."
+
+    @Test(arguments: [
+        "**Review blocked.** The Codex tool host is missing.",
+        "**Review blocked.\nThe Codex tool host is missing.**",
+        "Review blocked. The command runner is missing `codex-code-mode-host`.",
+        "   __Review blocked.__ The tool host is missing.",
+        "No findings.",
+    ])
+    func toolHostWarningOnlyFailsTheBlockedReview(answer: String) async throws {
+        let backend = FakeCodexReviewBackend()
+        let store = CodexReviewStore.makeTestingStore(
+            backend: TestingCodexReviewStoreBackend(reviewBackend: backend)
+        )
+        try await withStoreCommandTestCleanup(backend: backend, store: store) {
+            let request = Task {
+                try await store.startReview(
+                    sessionID: "client", request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
+                )
+            }
+            try await backend.waitForStartReview(timeout: .seconds(2))
+            await backend.yield(.logEntry(kind: .diagnostic, text: toolHostWarning, groupID: nil, replacesGroup: false))
+            await backend.yield(.logEntry(kind: .agentMessage, text: "Companion", groupID: "final", replacesGroup: true))
+            await backend.yield(.completed(
+                summary: "Completed",
+                result: try ReviewFinalResult(
+                    validating: answer, source: .exitedReviewMode(itemID: "review"),
+                    suppressedAgentMessageItemIDs: ["final"]
+                )
+            ))
+            let job = try await request.value
+            let logs = try store.readReview(jobID: job.jobID).logs
+            #expect(!logs.contains { $0.groupID == "final" })
+            if answer == "No findings." {
+                #expect(job.core.lifecycle.status == .succeeded)
+                #expect(job.core.output.reviewResult?.state == .noFindings)
+                return
+            }
+            #expect(job.core.lifecycle.status == .failed)
+            #expect(job.core.lifecycle.errorMessage == answer.trimmingCharacters(in: .whitespacesAndNewlines))
+            #expect(logs.contains { $0.text == toolHostWarning })
+            #expect(!job.core.output.hasFinalReview)
+        }
+    }
+
     @Test func shutdownCancelsQueuedReviewsAndFinishesTheirOriginalCalls() async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
@@ -2353,7 +2398,8 @@ struct CodexReviewStoreCommandTests {
         }
     }
 
-    @Test func networkRecoveryClearsAbandonedAttemptOutputBeforeRecoveredCompletion() async throws {
+    @Test(arguments: ["fresh review", "Review blocked. The target branch does not exist."])
+    func networkRecoveryClearsAbandonedAttemptOutputBeforeRecoveredCompletion(answer: String) async throws {
         let initialRun = CodexReviewBackendModel.Review.Run(
             threadID: "thread-1",
             turnID: "turn-1",
@@ -2383,6 +2429,10 @@ struct CodexReviewStoreCommandTests {
             )
             try #require(await StoreSnapshotProbe(store: store).waitUntilJobStatus(.running, jobID: "job-1") != nil)
 
+            await backend.yield(
+                .logEntry(kind: .diagnostic, text: toolHostWarning, groupID: nil, replacesGroup: false),
+                for: initialRun
+            )
             await backend.yield(.agentMessageDelta("stale ", itemID: "message-1"), for: initialRun)
             await backend.yield(.agentMessageDelta("output", itemID: "message-1"), for: initialRun)
             try #require(await StoreSnapshotProbe(store: store).waitUntil(timeout: .seconds(2)) {
@@ -2395,17 +2445,23 @@ struct CodexReviewStoreCommandTests {
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
 
-            await backend.yield(.agentMessageDelta("fresh review", itemID: "message-1"), for: recoveredRun)
-            await backend.yield(.completedReview(summary: "Succeeded.", text: "fresh review"), for: recoveredRun)
+            await backend.yield(.agentMessageDelta(answer, itemID: "message-1"), for: recoveredRun)
+            await backend.yield(.completedReview(summary: "Succeeded.", text: answer), for: recoveredRun)
             let read = try await result
 
-            #expect(read.core.lifecycle.status == .succeeded)
+            if answer == "fresh review" {
+                #expect(read.core.lifecycle.status == .succeeded)
+                #expect(read.core.output.hasFinalReview)
+            } else {
+                #expect(read.core.lifecycle.status == .failed)
+                #expect(read.core.lifecycle.errorMessage == answer)
+            }
             #expect(read.core.run.turnID == "turn-2")
-            #expect(read.core.output.lastAgentMessage == "fresh review")
-            #expect(read.core.output.hasFinalReview)
+            #expect(read.core.output.lastAgentMessage == answer)
             let logText = try store.readReview(jobID: "job-1").logs.map(\.text).joined(separator: "\n")
             #expect(logText.contains("stale output") == false)
-            #expect(logText.contains("fresh review"))
+            #expect(logText.contains(answer))
+            #expect(logText.contains(toolHostWarning))
         }
     }
 
